@@ -1,0 +1,309 @@
+# `blitz-k8s` Technical Specification
+
+## 1. Overview & Objectives
+
+`blitz-k8s` (`github.com/Jos3Vitor34/blitz-k8s`) is a lean, zero-cost, cloud-native system designed to demonstrate production-grade **concurrent Go**, **Kubernetes (K8s)** operations, **Horizontal Pod Autoscaling (HPA v2)**, **Canary Deployments (90/10)**, and **Prometheus observability**.
+
+- **Domain:** An NFL season and playoff Monte Carlo simulation engine driven by Elo ratings and controlled variance (Upset / "Zebra" Factor), paired with a concurrent CLI load generator to validate autoscaling and live traffic splitting.
+- **Zero External State:** All 32 NFL teams and baseline Elo ratings are embedded directly into the Go binary via `//go:embed` (`data/teams.json`). No database, cache, or writable filesystem is required.
+
+---
+
+## 2. Repository Layout
+
+```text
+blitz-k8s/
+├── .github/
+│   └── workflows/
+│       └── ci.yaml                     # Lint, race tests, Helm lint, Kind E2E smoke test
+├── cmd/
+│   ├── server/                         # blitz-engine HTTP API entrypoint
+│   └── loadgen/                        # blitz-loadgen concurrent CLI entrypoint
+├── data/
+│   └── teams.json                      # 32 NFL teams with conference, division, and Elo ratings
+├── deploy/
+│   ├── helm/
+│   │   └── blitz-engine/               # Helm v3 chart (Deployments, Service, HPA, PDB, NetPol, ServiceMonitor)
+│   │       └── templates/
+│   └── kind/                           # Local multi-node Kind cluster configuration
+├── internal/
+│   ├── httpapi/                        # HTTP handlers, middleware, request validation, JSON contracts
+│   ├── simulator/                      # Concurrent Monte Carlo worker pool & Elo simulation engine
+│   └── telemetry/                      # Isolated Prometheus registry, collectors, and metric definitions
+├── CLAUDE.md                           # Architecture & engineering rules for AI-assisted implementation
+├── Dockerfile                          # Multi-stage static Go build -> Distroless non-root (< 15 MB)
+├── Makefile                            # Build, test, benchmark, Docker, Kind, Helm, and load test automation
+├── README.md                           # International showcase documentation (English)
+├── README.pt-BR.md                     # Brazilian Portuguese showcase documentation (PT-BR)
+├── SPEC.md                             # This technical specification
+├── go.mod
+└── go.sum
+```
+
+---
+
+## 3. Domain Model & Simulation Engine (`internal/simulator`)
+
+### 3.1 Embedded Dataset (`data/teams.json`)
+- Contains all **32 NFL teams** across 2 conferences (`AFC`, `NFC`) and 4 divisions per conference (`North`, `South`, `East`, `West`), 4 teams per division.
+- Schema per team:
+  ```json
+  {
+    "id": "KC",
+    "name": "Kansas City Chiefs",
+    "conference": "AFC",
+    "division": "West",
+    "elo": 1685
+  }
+  ```
+- Embedded via `//go:embed` and decoded once at startup into an immutable slice/array (`[32]Team`).
+
+### 3.2 Elo Probability & Upset Variance ("Zebra Factor")
+- Standard Elo win probability for Team A vs. Team B:
+  $$P(A \text{ beats } B) = \frac{1}{1 + 10^{(R_B - R_A)/400}}$$
+- Controlled variance (`upset_factor`, float64 in `[0.0, 1.0]`, default `0.15`):
+  - Scales Gaussian/uniform noise injected into effective team strength during regular-season standings resolution and single-game playoff matchups, modeling real-world NFL parity ("Any Given Sunday").
+  - `upset_factor = 0.0` yields pure Elo determinism plus base match probability; higher values flatten win probabilities toward parity.
+
+### 3.3 Monte Carlo Iteration Model
+Each iteration simulates a full NFL season outcome:
+1. **Regular Season Resolution:** Perturbs each team's effective season Elo using `upset_factor` and resolves conference rankings to crown the **4 division winners** (seeds 1–4) and **3 wild-card teams** (seeds 5–7) per conference (`AFC` and `NFC`).
+2. **Playoff Bracket (14 teams):**
+   - **Wild Card Round:** Seed 2 vs 7, Seed 3 vs 6, Seed 4 vs 5 (Seed 1 receives a bye).
+   - **Divisional Round:** Re-seeded — Seed 1 plays lowest remaining seed; remaining two winners play each other.
+   - **Conference Championships:** AFC Champion and NFC Champion decided via Elo matchup.
+   - **Super Bowl:** AFC Champion vs NFC Champion decided via Elo matchup.
+3. **Aggregation:** Tallies per-team counts for `playoff_appearances`, `division_wins`, `conference_wins`, and `super_bowl_wins`.
+
+### 3.4 Concurrency & Hot-Path Performance Requirements
+- **Worker Pool:** Splits `N` simulations evenly across `W` workers (`W = runtime.GOMAXPROCS(0)` by default, overridable via `SIM_WORKERS`).
+- **PRNG:** Uses `math/rand/v2` with a dedicated `*rand.Rand` (`rand.NewPCG(s1, s2)`) **per worker** — never sharing a global locked PRNG.
+- **Zero Allocations in Hot Path:** Each worker pre-allocates fixed-size stack/local arrays (e.g., `[32]int`, `[32]float64`, `[4]int`, `[7]int`) and local tally arrays (`[32]teamTally`). Worker tallies are merged once after all workers finish. Benchmarks must confirm `0 allocs/op` per single simulation iteration.
+- **Cancellation:** Workers check `ctx.Err()` periodically (e.g., every 256 iterations) and abort immediately when the request context is canceled or times out.
+
+---
+
+## 4. HTTP API Server (`cmd/server` & `internal/httpapi`)
+
+### 4.1 Runtime Configuration (Environment Variables)
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `PORT` | `8080` | TCP port for the HTTP server |
+| `APP_VERSION` | `v1-stable` | Release identifier propagated in `X-App-Version` header and Prometheus labels |
+| `LOG_LEVEL` | `info` | Structured JSON log level (`debug`, `info`, `warn`, `error`) |
+| `SIM_WORKERS` | `0` | Worker pool size (`0` uses `runtime.GOMAXPROCS(0)`) |
+
+### 4.2 Global HTTP Behavior
+- Uses Go 1.23+ standard library `net/http` with Go 1.22+ `ServeMux` method/path patterns (`POST /api/v1/simulate`, `GET /healthz`, `GET /readyz`, `GET /metrics`).
+- Every HTTP response sets `X-App-Version: <APP_VERSION>`.
+- Server timeouts: `ReadHeaderTimeout: 5s`, `ReadTimeout: 10s`, `WriteTimeout: 30s`, `IdleTimeout: 60s`.
+- Request body limit: `1 MiB` (`http.MaxBytesReader`).
+
+### 4.3 Endpoints
+
+#### `POST /api/v1/simulate`
+Runs `N` Monte Carlo NFL season simulations and returns aggregated team probabilities.
+
+- **Request Body (`application/json`, optional/empty allowed):**
+  ```json
+  {
+    "simulations": 10000,
+    "upset_factor": 0.15,
+    "chaos_ms": 0,
+    "seed": 0
+  }
+  ```
+- **Validation Rules:**
+  - `simulations`: integer, default `10000`, valid range `[1, 250000]`.
+  - `upset_factor`: float64, default `0.15`, valid range `[0.0, 1.0]`.
+  - `chaos_ms`: integer, default `0`, valid range `[0, 5000]`. If `> 0`, performs a context-aware sleep of `chaos_ms` milliseconds before/after simulation to test latency alerts, timeouts, and HPA behavior.
+  - `seed`: uint64, default `0` (non-deterministic entropy when `0`; deterministic reproducible output when `> 0`).
+  - Unknown JSON fields are rejected (`dec.DisallowUnknownFields()`).
+- **Success Response (`200 OK`):**
+  ```json
+  {
+    "app_version": "v1-stable",
+    "simulations": 10000,
+    "upset_factor": 0.15,
+    "duration_ms": 12.45,
+    "workers": 4,
+    "results": [
+      {
+        "team_id": "KC",
+        "name": "Kansas City Chiefs",
+        "conference": "AFC",
+        "division": "West",
+        "elo": 1685,
+        "playoff_pct": 91.42,
+        "division_win_pct": 68.10,
+        "conference_win_pct": 28.45,
+        "super_bowl_win_pct": 16.80
+      }
+    ]
+  }
+  ```
+  `results` contains all 32 teams sorted descending by `super_bowl_win_pct`, then `playoff_pct`, then `team_id`.
+- **Error Response (`400 Bad Request` / `503 Service Unavailable`):**
+  ```json
+  {
+    "error": {
+      "code": "INVALID_ARGUMENT",
+      "message": "simulations must be between 1 and 250000"
+    }
+  }
+  ```
+
+#### `GET /healthz` (Liveness Probe)
+- Always returns `200 OK` while the process is healthy:
+  ```json
+  {"status": "ok", "version": "v1-stable"}
+  ```
+
+#### `GET /readyz` (Readiness Probe)
+- Returns `200 OK` during normal operation:
+  ```json
+  {"status": "ready", "version": "v1-stable"}
+  ```
+- Immediately switches (via `atomic.Bool`) to `503 Service Unavailable` when `SIGTERM` or `SIGINT` is received:
+  ```json
+  {"status": "draining", "version": "v1-stable"}
+  ```
+
+#### `GET /metrics` (Prometheus Scrape Endpoint)
+- Exposes Prometheus text exposition format using an isolated `prometheus.Registry` (`promhttp.HandlerFor`).
+
+### 4.4 Graceful Shutdown Sequence
+On `SIGTERM` or `SIGINT`:
+1. Set readiness flag to `false` (`/readyz` immediately returns `503`).
+2. Log shutdown initiation (`slog.Info`).
+3. Wait **3 seconds** (`drainDelay = 3 * time.Second`) to allow Kubernetes EndpointSlice propagation and kube-proxy iptables/IPVS updates so no new traffic is routed to the terminating pod.
+4. Invoke `server.Shutdown(ctx)` with a **15-second** timeout (`shutdownTimeout = 15 * time.Second`) to let in-flight simulations complete.
+5. Exit cleanly (`0`) or log error on forced shutdown.
+
+---
+
+## 5. Observability & Telemetry (`internal/telemetry`)
+
+- Uses a dedicated `prometheus.NewRegistry()` (never the global `DefaultRegisterer`).
+- Registers `collectors.NewGoCollector()` and `collectors.NewProcessCollector(collectors.ProcessCollectorOpts{})`.
+- Custom application metrics:
+  - `blitz_http_requests_total` (`CounterVec`): labels `method`, `route`, `status`, `app_version`.
+  - `blitz_http_request_duration_seconds` (`HistogramVec`): labels `method`, `route`, `app_version`. Buckets: `[0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5]`.
+  - `blitz_simulations_total` (`CounterVec`): labels `app_version`. Incremented by the number of Monte Carlo iterations completed.
+  - `blitz_simulations_inflight` (`Gauge`): current number of concurrent `/api/v1/simulate` executions.
+- Structured JSON logging via standard library `log/slog`.
+
+---
+
+## 6. Load Generator CLI (`cmd/loadgen` — `blitz-loadgen`)
+
+### 6.1 Flags
+| Flag | Default | Description |
+| :--- | :--- | :--- |
+| `--url` | `http://localhost:8080/api/v1/simulate` | Target simulation endpoint |
+| `--rps` | `50` | Target requests per second (constant rate) |
+| `--duration` | `30s` | Total test duration |
+| `--concurrency` | `16` | Number of concurrent worker goroutines |
+| `--simulations` | `10000` | `simulations` value sent in each request payload |
+| `--upset-factor` | `0.15` | `upset_factor` value sent in each request payload |
+| `--chaos-ms` | `0` | `chaos_ms` value sent in each request payload |
+| `--timeout` | `10s` | Per-request HTTP timeout |
+
+### 6.2 Architecture & Output
+- Rate pacing via `golang.org/x/time/rate.NewLimiter(rate.Limit(rps), max(1, concurrency))`.
+- Shared `http.Client` with tuned `http.Transport` (`MaxIdleConns`, `MaxIdleConnsPerHost`, `IdleConnTimeout`) for connection reuse.
+- Collects latency samples, status code distribution, transport errors, and `X-App-Version` response header distribution.
+- Prints a consolidated terminal report at completion:
+  - Total requests, duration, achieved RPS
+  - Success count/rate (`2xx`) and error count/rate (`4xx`/`5xx`/transport)
+  - Latency percentiles: `min`, `p50`, `p95`, `p99`, `max`
+  - Traffic split by `X-App-Version` (e.g., `v1-stable: 90.2%`, `v2-canary: 9.8%`)
+- Measurement semantics:
+  - Latency is measured from request start until the response body is fully drained, for every HTTP response (any status). Transport errors carry no latency sample.
+  - Pacing stops when `--duration` elapses; requests already in flight complete (bounded by `--timeout`). Requests aborted by `SIGINT`/`SIGTERM` are excluded from the report.
+  - Redirects are not followed; `3xx` responses are reported as errors.
+- Exit codes: `0` when at least one request returned `2xx`, `1` when none did, `2` on invalid flags.
+- Note: kube-proxy balances per TCP connection, and `blitz-loadgen` reuses keep-alive connections (one per worker). Use a `--concurrency` well above the number of pods to observe a representative canary split, and target the `Service` from inside the cluster (`kubectl port-forward` pins every connection to a single pod).
+
+---
+
+## 7. Containerization (`Dockerfile`)
+
+- **Builder stage:** `golang:${GO_VERSION}-alpine` (default `GO_VERSION=1.27`), `CGO_ENABLED=0 GOOS=linux`, compiled with `-trimpath -ldflags="-s -w"`.
+  - `GO_VERSION` must satisfy the `go` directive in `go.mod`: official Go images set `GOTOOLCHAIN=local`, and the pinned dependencies (`prometheus/client_golang` v1.25, `golang.org/x/*`) require Go >= 1.26, so a `golang:1.23-alpine` builder cannot compile the module.
+- **Runtime stage:** `gcr.io/distroless/static-debian12:nonroot`.
+- Runs as non-root user (`UID 65532`), read-only filesystem compatible, exposes port `8080`.
+- Target final image size: **< 15 MB**.
+
+---
+
+## 8. Kubernetes, Kind & Helm Chart (`deploy/`)
+
+### 8.1 Local Kind Cluster (`deploy/kind/cluster-config.yaml`)
+- Multi-node cluster: **1 `control-plane` + 2 `worker` nodes**.
+- `metrics-server` deployed and patched with `--kubelet-insecure-tls` so `kubectl top pods` and HPA v2 function reliably in Kind.
+
+### 8.2 Helm Chart v3 (`deploy/helm/blitz-engine`)
+- **Service:** `ClusterIP` on port `80` targeting container port `8080`, selecting `app: blitz-engine` (shared across stable and canary pods).
+- **Deployments:**
+  - `blitz-engine-stable`: `APP_VERSION=v1-stable`. Default `replicas: 1` (HPA mode) or `replicas: 9` (Canary 90/10 mode).
+  - `blitz-engine-canary`: rendered when `canary.enabled=true`, `APP_VERSION=v2-canary`, `replicas: 1`.
+  - Both share label `app: blitz-engine` plus version label `version: stable` / `version: canary`.
+- **SecurityContext (Pod & Container):**
+  - `runAsNonRoot: true`
+  - `runAsUser: 65532`
+  - `readOnlyRootFilesystem: true`
+  - `allowPrivilegeEscalation: false`
+  - `capabilities.drop: ["ALL"]`
+  - `seccompProfile.type: RuntimeDefault`
+- **Resources:**
+  - `requests`: `cpu: 100m`, `memory: 64Mi`
+  - `limits`: `cpu: 500m`, `memory: 128Mi`
+- **Probes:**
+  - `livenessProbe`: `HTTP GET /healthz:8080`
+  - `readinessProbe`: `HTTP GET /readyz:8080`
+- **HPA v2 (`autoscaling/v2`):**
+  - Targets `blitz-engine-stable` (enabled when `autoscaling.enabled=true` and `canary.enabled=false`).
+  - `minReplicas: 1`, `maxReplicas: 5`, target average CPU utilization `60%`.
+  - `behavior.scaleUp`: `stabilizationWindowSeconds: 0`, policy max `2` pods per `15` seconds.
+  - `behavior.scaleDown`: `stabilizationWindowSeconds: 60`.
+- **PodDisruptionBudget (`policy/v1`):** `minAvailable: 1`, selecting `app: blitz-engine`.
+- **NetworkPolicy (`networking.k8s.io/v1`):**
+  - Default-deny ingress and egress for `app: blitz-engine`.
+  - Explicit ingress allow on TCP `8080` for application traffic and Prometheus scraping.
+  - Zero egress required (fully self-contained binary).
+- **ServiceMonitor (`monitoring.coreos.com/v1`):** Optional (`serviceMonitor.enabled: false` by default), scrapes `/metrics` on port `http`.
+
+---
+
+## 9. CI/CD & Automation
+
+- **`Makefile`:** Standardized targets for local build, unit/race tests, benchmarks, linting, Docker build, Kind lifecycle, Helm lint/deploy (standard & canary), smoke tests, and load tests.
+- **GitHub Actions (`.github/workflows/ci.yaml`):**
+  1. `golangci-lint`
+  2. `go test -race -cover ./...`
+  3. `helm lint deploy/helm/blitz-engine`
+  4. Build Docker image (`blitz-engine:ci`) and verify size `< 15 MB`
+  5. Spin up ephemeral `kind` cluster, load image, deploy Helm chart, wait for rollout, and execute HTTP smoke tests (`/healthz`, `/readyz`, `/metrics`, `POST /api/v1/simulate`).
+
+---
+
+## 10. Bilingual Documentation
+
+- Root directory maintains two synchronized showcase files:
+  - `README.md` (English — international default)
+  - `README.pt-BR.md` (Brazilian Portuguese — tailored for Brazilian recruiters and engineers)
+- Both files include cross-language navigation links at the top and must be updated together whenever architecture, commands, or benchmark results change.
+
+---
+
+## 11. Acceptance Criteria
+
+1. `go test -race -cover ./...` passes with zero race conditions and strong coverage across `internal/simulator`, `internal/httpapi`, and `internal/telemetry`.
+2. Benchmark of a single Monte Carlo iteration confirms `0 allocs/op` in the hot path.
+3. `SIGTERM` flips `/readyz` to `503` immediately, waits 3s, and drains in-flight requests within 15s without dropping active connections.
+4. Multi-stage Distroless image builds cleanly with `CGO_ENABLED=0`, runs as `UID 65532`, and measures `< 15 MB`.
+5. `helm lint` and `helm template` pass for both default (HPA) and Canary (`--set canary.enabled=true`) profiles.
+6. Under load from `blitz-loadgen`, HPA scales `blitz-engine-stable` out above 1 replica and scales back down after cooldown.
+7. Under Canary 90/10 deployment, `blitz-loadgen` reports ~90% `v1-stable` and ~10% `v2-canary` distribution via `X-App-Version`.
+8. GitHub Actions CI pipeline passes end-to-end including ephemeral Kind smoke test.

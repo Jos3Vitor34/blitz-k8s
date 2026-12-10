@@ -1,0 +1,41 @@
+[
+  {"id": "BUF", "name": "Buffalo Bills", "conference": "AFC", "division": "East", "elo": 1665},
+  {"id": "MIA", "name": "Miami Dolphins", "conference": "AFC", "division": "East", "elo": 1525},
+  {"id": "NE", "name": "New England Patriots", "conference": "AFC", "division": "East", "elo": 1440},
+  {"id": "NYJ", "name": "New York Jets", "conference": "AFC", "division": "East", "elo": 1465},
+
+  {"id": "BAL", "name": "Baltimore Ravens", "conference": "AFC", "division": "North", "elo": 1675},
+  {"id": "CIN", "name": "Cincinnati Bengals", "conference": "AFC", "division": "North", "elo": 1580},
+  {"id": "PIT", "name": "Pittsburgh Steelers", "conference": "AFC", "division": "North", "elo": 1545},
+  {"id": "CLE", "name": "Cleveland Browns", "conference": "AFC", "division": "North", "elo": 1430},
+
+  {"id": "HOU", "name": "Houston Texans", "conference": "AFC", "division": "South", "elo": 1585},
+  {"id": "IND", "name": "Indianapolis Colts", "conference": "AFC", "division": "South", "elo": 1495},
+  {"id": "JAX", "name": "Jacksonville Jaguars", "conference": "AFC", "division": "South", "elo": 1455},
+  {"id": "TEN", "name": "Tennessee Titans", "conference": "AFC", "division": "South", "elo": 1415},
+
+  {"id": "KC", "name": "Kansas City Chiefs", "conference": "AFC", "division": "West", "elo": 1690},
+  {"id": "LAC", "name": "Los Angeles Chargers", "conference": "AFC", "division": "West", "elo": 1575},
+  {"id": "DEN", "name": "Denver Broncos", "conference": "AFC", "division": "West", "elo": 1555},
+  {"id": "LV", "name": "Las Vegas Raiders", "conference": "AFC", "division": "West", "elo": 1435},
+
+  {"id": "PHI", "name": "Philadelphia Eagles", "conference": "NFC", "division": "East", "elo": 1685},
+  {"id": "WAS", "name": "Washington Commanders", "conference": "NFC", "division": "East", "elo": 1605},
+  {"id": "DAL", "name": "Dallas Cowboys", "conference": "NFC", "division": "East", "elo": 1495},
+  {"id": "NYG", "name": "New York Giants", "conference": "NFC", "division": "East", "elo": 1410},
+
+  {"id": "DET", "name": "Detroit Lions", "conference": "NFC", "division": "North", "elo": 1670},
+  {"id": "MIN", "name": "Minnesota Vikings", "conference": "NFC", "division": "North", "elo": 1610},
+  {"id": "GB", "name": "Green Bay Packers", "conference": "NFC", "division": "North", "elo": 1600},
+  {"id": "CHI", "name": "Chicago Bears", "conference": "NFC", "division": "North", "elo": 1475},
+
+  {"id": "TB", "name": "Tampa Bay Buccaneers", "conference": "NFC", "division": "South", "elo": 1570},
+  {"id": "ATL", "name": "Atlanta Falcons", "conference": "NFC", "division": "South", "elo": 1515},
+  {"id": "NO", "name": "New Orleans Saints", "conference": "NFC", "division": "South", "elo": 1450},
+  {"id": "CAR", "name": "Carolina Panthers", "conference": "NFC", "division": "South", "elo": 1430},
+
+  {"id": "LAR", "name": "Los Angeles Rams", "conference": "NFC", "division": "West", "elo": 1590},
+  {"id": "SF", "name": "San Francisco 49ers", "conference": "NFC", "division": "West", "elo": 1560},
+  {"id": "SEA", "name": "Seattle Seahawks", "conference": "NFC", "division": "West", "elo": 1540},
+  {"id": "ARI", "name": "Arizona Cardinals", "conference": "NFC", "division": "West", "elo": 1505}
+]

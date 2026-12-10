@@ -1,0 +1,12 @@
+# Keep the build context minimal: only go.mod, go.sum, cmd/, data/, internal/ are needed.
+.git
+.github
+.claude
+bin/
+deploy/
+*.exe
+*.test
+*.out
+coverage.txt
+.env
+*.md
