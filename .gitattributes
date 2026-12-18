@@ -1,2 +1,4 @@
 # Shell scripts run inside Linux containers and CI: never check them out with CRLF.
 *.sh text eol=lf
+# Go sources: gofmt requires LF, so `gofmt -l` and `make fmt-check` stay clean on Windows.
+*.go text eol=lf
