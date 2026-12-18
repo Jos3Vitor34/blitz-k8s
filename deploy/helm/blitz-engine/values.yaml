@@ -79,3 +79,20 @@ podAnnotations: {}
 nodeSelector: {}
 tolerations: []
 affinity: {}
+
+# Keeps at least one pod serving during voluntary disruptions (node drains).
+# With a single replica this blocks the drain until another pod is ready.
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+# Default-deny NetworkPolicy: ingress on TCP containerPort only, no egress.
+networkPolicy:
+  enabled: true
+
+# Prometheus Operator scrape config. Needs the monitoring.coreos.com/v1 CRDs.
+serviceMonitor:
+  enabled: false
+  interval: 15s
+  # Extra labels, e.g. the "release" label your Prometheus selects on.
+  labels: {}

@@ -186,9 +186,42 @@ test_canary_image_tag() {
 	assert_contains "$(show deployment-stable.yaml $args)" 'image: "blitz-engine:dev"' "stable image unchanged"
 }
 
+# ---------------------------------------------------------------------------
+# Task 3: PodDisruptionBudget, NetworkPolicy, ServiceMonitor
+# ---------------------------------------------------------------------------
+
+test_pdb() {
+	out=$(show pdb.yaml)
+	for want in "apiVersion: policy/v1" "kind: PodDisruptionBudget" "minAvailable: 1"; do
+		assert_contains "$out" "$want" "pdb"
+	done
+	sel=$(block "$out" matchLabels)
+	assert_contains "$sel" "app: blitz-engine" "pdb selector"
+	assert_not_contains "$sel" " version: " "pdb covers both tracks"
+}
+
+test_network_policy() {
+	out=$(show networkpolicy.yaml)
+	for want in "apiVersion: networking.k8s.io/v1" "kind: NetworkPolicy" "- Ingress" "- Egress" "port: 8080" "protocol: TCP" "egress: []"; do
+		assert_contains "$out" "$want" "networkpolicy"
+	done
+	assert_contains "$(block "$out" podSelector)" "app: blitz-engine" "networkpolicy podSelector"
+	assert_not_contains "$out" "from:" "ingress on 8080 is open to any source (app traffic and Prometheus)"
+}
+
+test_service_monitor() {
+	assert_not_contains "$(render)" "kind: ServiceMonitor" "ServiceMonitor off by default"
+	out=$(show servicemonitor.yaml --set serviceMonitor.enabled=true)
+	for want in "apiVersion: monitoring.coreos.com/v1" "kind: ServiceMonitor" "port: http" "path: /metrics" "interval: 15s"; do
+		assert_contains "$out" "$want" "servicemonitor"
+	done
+	assert_contains "$(block "$out" matchLabels)" "app.kubernetes.io/instance: blitz-engine" "servicemonitor selector"
+}
+
 TESTS="test_lint test_stable_deployment test_service test_release_isolation
 test_hpa_mode_omits_stable_replicas test_hpa test_canary_profile test_canary_wins_over_autoscaling
-test_selectors_split_by_track test_static_replicas test_canary_image_tag"
+test_selectors_split_by_track test_static_replicas test_canary_image_tag
+test_pdb test_network_policy test_service_monitor"
 
 if [ "$#" -gt 0 ]; then
 	TESTS="$*"

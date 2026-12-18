@@ -1,0 +1,23 @@
+{{- if .Values.networkPolicy.enabled }}
+# Default deny for blitz-engine pods: the only allowed traffic is ingress on the
+# HTTP port (API calls and Prometheus scrapes). The binary is self-contained,
+# so all egress (DNS included) stays blocked.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "blitz-engine.fullname" . }}
+  labels:
+    {{- include "blitz-engine.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "blitz-engine.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: {{ .Values.containerPort }}
+  egress: []
+{{- end }}
