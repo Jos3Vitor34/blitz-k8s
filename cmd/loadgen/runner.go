@@ -94,6 +94,7 @@ type target struct {
 // newHTTPClient builds a client whose transport keeps one idle connection per
 // worker alive, so steady-state load reuses connections instead of paying a
 // TCP handshake per request (the default MaxIdleConnsPerHost is only 2).
+// With cfg.KeepAlive off every request dials a new connection instead.
 func newHTTPClient(cfg Config) *http.Client {
 	dialer := &net.Dialer{
 		Timeout:   5 * time.Second,
@@ -108,6 +109,7 @@ func newHTTPClient(cfg Config) *http.Client {
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   5 * time.Second,
 		ExpectContinueTimeout: time.Second,
+		DisableKeepAlives:     !cfg.KeepAlive,
 	}
 	return &http.Client{
 		Transport: transport,

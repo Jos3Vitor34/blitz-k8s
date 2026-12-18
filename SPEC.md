@@ -210,6 +210,7 @@ On `SIGTERM` or `SIGINT`:
 | `--upset-factor` | `0.15` | `upset_factor` value sent in each request payload |
 | `--chaos-ms` | `0` | `chaos_ms` value sent in each request payload |
 | `--timeout` | `10s` | Per-request HTTP timeout |
+| `--keepalive` | `true` | Reuse TCP connections across requests; `--keepalive=false` opens one connection per request |
 
 ### 6.2 Architecture & Output
 - Rate pacing via `golang.org/x/time/rate.NewLimiter(rate.Limit(rps), max(1, concurrency))`.
@@ -225,7 +226,8 @@ On `SIGTERM` or `SIGINT`:
   - Pacing stops when `--duration` elapses; requests already in flight complete (bounded by `--timeout`). Requests aborted by `SIGINT`/`SIGTERM` are excluded from the report.
   - Redirects are not followed; `3xx` responses are reported as errors.
 - Exit codes: `0` when at least one request returned `2xx`, `1` when none did, `2` on invalid flags.
-- Note: kube-proxy balances per TCP connection, and `blitz-loadgen` reuses keep-alive connections (one per worker). Use a `--concurrency` well above the number of pods to observe a representative canary split, and target the `Service` from inside the cluster (`kubectl port-forward` pins every connection to a single pod).
+- The report header shows `Keep-alive on|off`.
+- Note: kube-proxy balances per TCP connection, and by default `blitz-loadgen` reuses keep-alive connections (one per worker), so the canary share reflects where those few connections landed. Measure the canary split with `--keepalive=false` (every request picks an endpoint), and target the `Service` from inside the cluster (`kubectl port-forward` pins every connection to a single pod).
 
 ---
 

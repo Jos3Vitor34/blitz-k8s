@@ -186,6 +186,7 @@ func (r Report) Print(w io.Writer) error {
 		fmt.Sprintf("Target\tPOST %s", cfg.URL),
 		fmt.Sprintf("Payload\tsimulations=%d upset_factor=%g chaos_ms=%d", cfg.Simulations, cfg.UpsetFactor, cfg.ChaosMS),
 		fmt.Sprintf("Concurrency\t%d workers", cfg.Concurrency),
+		fmt.Sprintf("Keep-alive\t%s", onOff(cfg.KeepAlive)),
 		fmt.Sprintf("Duration\t%s (planned %s)", r.Elapsed.Round(10*time.Millisecond), cfg.Duration),
 		fmt.Sprintf("Requests\t%d", r.Total),
 		fmt.Sprintf("Achieved RPS\t%.2f (target %.2f)", r.AchievedRPS(), cfg.RPS),
@@ -228,6 +229,13 @@ func (r Report) Print(w io.Writer) error {
 		return fmt.Errorf("flush report: %w", err)
 	}
 	return nil
+}
+
+func onOff(b bool) string {
+	if b {
+		return "on"
+	}
+	return "off"
 }
 
 func ms(d time.Duration) string {

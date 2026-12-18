@@ -29,6 +29,9 @@ type Config struct {
 	UpsetFactor float64
 	ChaosMS     int
 	Timeout     time.Duration
+	// KeepAlive reuses TCP connections across requests. Disabling it makes
+	// kube-proxy pick an endpoint per request, which a canary split needs.
+	KeepAlive bool
 }
 
 func defaultConfig() Config {
@@ -41,6 +44,7 @@ func defaultConfig() Config {
 		UpsetFactor: 0.15,
 		ChaosMS:     0,
 		Timeout:     10 * time.Second,
+		KeepAlive:   true,
 	}
 }
 
@@ -59,6 +63,8 @@ func parseFlags(args []string, output io.Writer) (Config, error) {
 	fs.Float64Var(&cfg.UpsetFactor, "upset-factor", cfg.UpsetFactor, "upset_factor value sent in each request payload")
 	fs.IntVar(&cfg.ChaosMS, "chaos-ms", cfg.ChaosMS, "chaos_ms value sent in each request payload")
 	fs.DurationVar(&cfg.Timeout, "timeout", cfg.Timeout, "per-request HTTP timeout")
+	fs.BoolVar(&cfg.KeepAlive, "keepalive", cfg.KeepAlive,
+		"reuse TCP connections across requests (disable to spread load per request across Service endpoints)")
 
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err
