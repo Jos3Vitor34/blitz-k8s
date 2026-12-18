@@ -8,7 +8,7 @@
 # Usage: hack/test-helm.sh [test_name ...]   (default: every test)
 set -eu
 
-CHART=deploy/helm/blitz-engine
+CHART=${CHART:-deploy/helm/blitz-engine}
 RELEASE=blitz-engine
 
 fail() {
@@ -36,13 +36,33 @@ show() {
 	lf "$out"
 }
 
+# has_line <text> <line> succeeds when a line of <text>, without its indentation
+# and list dash, equals <line>: "port: 80" never matches "port: 8080", and
+# "name: x" never matches "app.kubernetes.io/name: x".
+has_line() {
+	printf '%s\n' "$1" | sed -e 's/^ *//' -e 's/^- //' | grep -qxF -- "$2"
+}
+
+# has_key <text> <key> succeeds when any line sets <key>, whatever its value.
+has_key() {
+	printf '%s\n' "$1" | sed -e 's/^ *//' -e 's/^- //' | grep -q -- "^$2:"
+}
+
 assert_contains() {
-	printf '%s\n' "$1" | grep -qF -- "$2" || fail "$3: expected to find '$2'"
+	has_line "$1" "$2" || fail "$3: expected a line '$2'"
 }
 
 assert_not_contains() {
-	if printf '%s\n' "$1" | grep -qF -- "$2"; then
-		fail "$3: did not expect '$2'"
+	[ -n "$1" ] || fail "$3: nothing rendered to check against"
+	if has_line "$1" "$2"; then
+		fail "$3: did not expect a line '$2'"
+	fi
+}
+
+assert_no_key() {
+	[ -n "$1" ] || fail "$3: nothing rendered to check against"
+	if has_key "$1" "$2"; then
+		fail "$3: did not expect key '$2'"
 	fi
 }
 
@@ -85,7 +105,7 @@ test_stable_deployment() {
 		"runAsUser: 65532" \
 		"readOnlyRootFilesystem: true" \
 		"allowPrivilegeEscalation: false" \
-		"- ALL" \
+		"ALL" \
 		"type: RuntimeDefault" \
 		"cpu: 100m" \
 		"memory: 64Mi" \
@@ -107,7 +127,7 @@ test_service() {
 	sel=$(block "$out" selector)
 	assert_contains "$sel" "app: blitz-engine" "service selector"
 	assert_contains "$sel" "app.kubernetes.io/instance: blitz-engine" "service selector"
-	assert_not_contains "$sel" " version: " "service selector must span both tracks"
+	assert_no_key "$sel" version "service selector must span both tracks"
 }
 
 test_release_isolation() {
@@ -118,6 +138,9 @@ test_release_isolation() {
 	assert_not_contains "$out" "app.kubernetes.io/instance: blitz-engine" "no foreign instance label"
 }
 
+# Tests capture every render in a variable before asserting on it: a failed
+# render inside "$(...)" passed straight as an argument would not stop the test.
+
 # ---------------------------------------------------------------------------
 # Task 2: canary track and HPA v2 mode switching
 # ---------------------------------------------------------------------------
@@ -126,8 +149,10 @@ CANARY="--set canary.enabled=true --set autoscaling.enabled=false"
 
 test_hpa_mode_omits_stable_replicas() {
 	# An HPA owns the count: a fixed replicas field would reset it on every upgrade.
-	assert_not_contains "$(show deployment-stable.yaml)" "replicas:" "stable deployment in HPA mode"
-	assert_not_contains "$(render)" "name: blitz-engine-canary" "canary is off by default"
+	stable=$(show deployment-stable.yaml)
+	assert_no_key "$stable" replicas "stable deployment in HPA mode"
+	all=$(render)
+	assert_not_contains "$all" "name: blitz-engine-canary" "canary is off by default"
 }
 
 test_hpa() {
@@ -148,7 +173,8 @@ test_hpa() {
 	for want in "stabilizationWindowSeconds: 0" "type: Pods" "value: 2" "periodSeconds: 15"; do
 		assert_contains "$up" "$want" "hpa scaleUp"
 	done
-	assert_contains "$(block "$out" scaleDown)" "stabilizationWindowSeconds: 60" "hpa scaleDown"
+	down=$(block "$out" scaleDown)
+	assert_contains "$down" "stabilizationWindowSeconds: 60" "hpa scaleDown"
 }
 
 test_canary_profile() {
@@ -162,20 +188,25 @@ test_canary_profile() {
 		assert_contains "$canary" "$want" "canary deployment"
 	done
 	# shellcheck disable=SC2086
-	assert_not_contains "$(render $CANARY)" "kind: HorizontalPodAutoscaler" "no HPA in canary mode"
+	all=$(render $CANARY)
+	assert_not_contains "$all" "kind: HorizontalPodAutoscaler" "no HPA in canary mode"
 }
 
 test_canary_wins_over_autoscaling() {
 	# Forgetting autoscaling.enabled=false must still give a fixed 90/10 split.
-	assert_not_contains "$(render --set canary.enabled=true)" "kind: HorizontalPodAutoscaler" "HPA with canary on"
-	assert_contains "$(show deployment-stable.yaml --set canary.enabled=true)" "replicas: 9" "stable replicas"
+	all=$(render --set canary.enabled=true)
+	assert_not_contains "$all" "kind: HorizontalPodAutoscaler" "HPA with canary on"
+	stable=$(show deployment-stable.yaml --set canary.enabled=true)
+	assert_contains "$stable" "replicas: 9" "stable replicas"
 }
 
 test_selectors_split_by_track() {
 	# shellcheck disable=SC2086
-	stable=$(block "$(show deployment-stable.yaml $CANARY)" matchLabels)
+	stable=$(show deployment-stable.yaml $CANARY)
 	# shellcheck disable=SC2086
-	canary=$(block "$(show deployment-canary.yaml $CANARY)" matchLabels)
+	canary=$(show deployment-canary.yaml $CANARY)
+	stable=$(block "$stable" matchLabels)
+	canary=$(block "$canary" matchLabels)
 	assert_contains "$stable" "version: stable" "stable selector"
 	assert_not_contains "$stable" "version: canary" "stable selector"
 	assert_contains "$canary" "version: canary" "canary selector"
@@ -183,16 +214,20 @@ test_selectors_split_by_track() {
 }
 
 test_static_replicas() {
-	assert_contains "$(show deployment-stable.yaml --set autoscaling.enabled=false)" "replicas: 1" "static stable replicas"
-	assert_not_contains "$(render --set autoscaling.enabled=false)" "kind: HorizontalPodAutoscaler" "HPA disabled"
+	stable=$(show deployment-stable.yaml --set autoscaling.enabled=false)
+	assert_contains "$stable" "replicas: 1" "static stable replicas"
+	all=$(render --set autoscaling.enabled=false)
+	assert_not_contains "$all" "kind: HorizontalPodAutoscaler" "HPA disabled"
 }
 
 test_canary_image_tag() {
 	args="--set canary.enabled=true --set canary.imageTag=v2"
 	# shellcheck disable=SC2086
-	assert_contains "$(show deployment-canary.yaml $args)" 'image: "blitz-engine:v2"' "canary image override"
+	canary=$(show deployment-canary.yaml $args)
+	assert_contains "$canary" 'image: "blitz-engine:v2"' "canary image override"
 	# shellcheck disable=SC2086
-	assert_contains "$(show deployment-stable.yaml $args)" 'image: "blitz-engine:dev"' "stable image unchanged"
+	stable=$(show deployment-stable.yaml $args)
+	assert_contains "$stable" 'image: "blitz-engine:dev"' "stable image unchanged"
 }
 
 # ---------------------------------------------------------------------------
@@ -206,31 +241,61 @@ test_pdb() {
 	done
 	sel=$(block "$out" matchLabels)
 	assert_contains "$sel" "app: blitz-engine" "pdb selector"
-	assert_not_contains "$sel" " version: " "pdb covers both tracks"
+	assert_no_key "$sel" version "pdb covers both tracks"
 }
 
 test_network_policy() {
 	out=$(show networkpolicy.yaml)
-	for want in "apiVersion: networking.k8s.io/v1" "kind: NetworkPolicy" "- Ingress" "- Egress" "port: 8080" "protocol: TCP" "egress: []"; do
+	for want in "apiVersion: networking.k8s.io/v1" "kind: NetworkPolicy" "Ingress" "Egress" "port: 8080" "protocol: TCP" "egress: []"; do
 		assert_contains "$out" "$want" "networkpolicy"
 	done
-	assert_contains "$(block "$out" podSelector)" "app: blitz-engine" "networkpolicy podSelector"
-	assert_not_contains "$out" "from:" "ingress on 8080 is open to any source (app traffic and Prometheus)"
+	pods=$(block "$out" podSelector)
+	assert_contains "$pods" "app: blitz-engine" "networkpolicy podSelector"
+	assert_no_key "$out" from "ingress on 8080 is open to any source (app traffic and Prometheus)"
 }
 
 test_service_monitor() {
-	assert_not_contains "$(render)" "kind: ServiceMonitor" "ServiceMonitor off by default"
+	all=$(render)
+	assert_not_contains "$all" "kind: ServiceMonitor" "ServiceMonitor off by default"
 	out=$(show servicemonitor.yaml --set serviceMonitor.enabled=true)
 	for want in "apiVersion: monitoring.coreos.com/v1" "kind: ServiceMonitor" "port: http" "path: /metrics" "interval: 15s"; do
 		assert_contains "$out" "$want" "servicemonitor"
 	done
-	assert_contains "$(block "$out" matchLabels)" "app.kubernetes.io/instance: blitz-engine" "servicemonitor selector"
+	sel=$(block "$out" matchLabels)
+	assert_contains "$sel" "app.kubernetes.io/instance: blitz-engine" "servicemonitor selector"
 }
 
-TESTS="test_lint test_stable_deployment test_service test_release_isolation
+# ---------------------------------------------------------------------------
+# Harness self-check: the assertions above must be able to fail.
+# ---------------------------------------------------------------------------
+
+test_harness_self_check() {
+	# Whole-line matching: a prefix or a longer key must not satisfy an assertion.
+	if (assert_contains "    port: 8080" "port: 80" self) 2>/dev/null; then
+		fail "'port: 80' matched 'port: 8080'"
+	fi
+	if (assert_contains "    app.kubernetes.io/name: blitz-engine" "name: blitz-engine" self) 2>/dev/null; then
+		fail "'name: blitz-engine' matched a label line"
+	fi
+	# Every test must fail on a chart that does not render, negative ones included.
+	broken=$(mktemp -d)
+	cp -R "$CHART" "$broken/chart"
+	echo '{{' >>"$broken/chart/templates/hpa.yaml"
+	# POSIX sh has no locals: a distinct loop variable keeps the runner's $t intact.
+	for chart_test in $CHART_TESTS; do
+		if CHART="$broken/chart" sh "$0" "$chart_test" >/dev/null 2>&1; then
+			rm -rf "$broken"
+			fail "$chart_test passed on a chart that does not render"
+		fi
+	done
+	rm -rf "$broken"
+}
+
+CHART_TESTS="test_lint test_stable_deployment test_service test_release_isolation
 test_hpa_mode_omits_stable_replicas test_hpa test_canary_profile test_canary_wins_over_autoscaling
 test_selectors_split_by_track test_static_replicas test_canary_image_tag
 test_pdb test_network_policy test_service_monitor"
+TESTS="$CHART_TESTS test_harness_self_check"
 
 if [ "$#" -gt 0 ]; then
 	TESTS="$*"
