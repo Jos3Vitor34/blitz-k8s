@@ -138,7 +138,7 @@ Every cluster target names the `kind-blitz` context explicitly, so the current k
 | Check | Result |
 | :--- | :--- |
 | Image size | `blitz-engine` 14.94 MB (uncompressed layers), budget 15 MB |
-| HPA scale-out | 40 rps × 20,000 simulations: CPU 349–500% of requests; desired 3 after ~30s, 3 pods at ~47s, 5 pods (max) at ~57s |
+| HPA scale-out | 40 rps × 20,000 simulations: CPU 349–500% of requests; desired 3 after ~30s, 3 pods at ~47s (check passes and stops the load); desired had already reached 5 (max), so 5 pods followed at ~57s |
 | HPA scale-down | load stopped → CPU back to 1% in ~40s → 60s stabilization window → 1 pod ~104s after the load stopped |
 | Canary 90/10 | 3,015 requests at 50 rps with `--keepalive=false`: 90.22% `v1-stable` / 9.78% `v2-canary`, 0 errors, p50 1.8 ms |
 

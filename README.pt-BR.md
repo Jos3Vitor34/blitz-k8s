@@ -138,7 +138,7 @@ Todo target de cluster usa explicitamente o contexto `kind-blitz`, nunca o conte
 | Verificação | Resultado |
 | :--- | :--- |
 | Tamanho da imagem | `blitz-engine` 14,94 MB (camadas descomprimidas), limite de 15 MB |
-| Scale-out do HPA | 40 rps × 20.000 simulações: CPU de 349–500% do request; desired 3 após ~30s, 3 pods em ~47s, 5 pods (máximo) em ~57s |
+| Scale-out do HPA | 40 rps × 20.000 simulações: CPU de 349–500% do request; desired 3 após ~30s, 3 pods em ~47s (a verificação passa e para a carga); o desired já tinha chegado a 5 (máximo), então 5 pods vieram em ~57s |
 | Scale-down do HPA | carga parada → CPU volta a 1% em ~40s → janela de estabilização de 60s → 1 pod ~104s após o fim da carga |
 | Canary 90/10 | 3.015 requisições a 50 rps com `--keepalive=false`: 90,22% `v1-stable` / 9,78% `v2-canary`, 0 erros, p50 1,8 ms |
 

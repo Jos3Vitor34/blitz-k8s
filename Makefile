@@ -20,8 +20,12 @@ KUBECONFORM_VERSION ?= v0.8.0
 IMAGE_SIZE_LIMIT    ?= 15000000
 # Cluster targets always name the Kind context, never the current one.
 KUBE_CONTEXT        := kind-$(CLUSTER)
+# The image-id annotation changes whenever the local image is rebuilt under the
+# same tag, so `helm upgrade` rolls the pods instead of keeping the old build.
 HELM_DEPLOY         := helm upgrade --install $(RELEASE) $(CHART) --kube-context $(KUBE_CONTEXT) \
-	--namespace $(NAMESPACE) --create-namespace --set image.tag=$(TAG) --set image.pullPolicy=Never \
+	--namespace $(NAMESPACE) --create-namespace \
+	--set image.repository=$(IMAGE) --set image.tag=$(TAG) --set image.pullPolicy=Never \
+	--set-string "podAnnotations.blitz-engine/image-id=$$(docker image inspect -f '{{.Id}}' $(IMAGE):$(TAG))" \
 	--wait --timeout 3m
 
 KUBECONFORM_CRD_SCHEMAS := https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json
