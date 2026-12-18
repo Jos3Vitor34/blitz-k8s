@@ -1,0 +1,1 @@
+{{- include "blitz-engine.deployment" (dict "root" $ "track" "stable" "appVersion" .Values.stable.appVersion "replicas" .Values.stable.replicas "imageTag" .Values.image.tag) }}
