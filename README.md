@@ -97,6 +97,26 @@ docker run --rm --read-only -p 8080:8080 -e APP_VERSION=v2-canary blitz-engine:d
 
 > Building requires Go 1.27 (the `go` directive in `go.mod`; dependencies need Go >= 1.26). The Dockerfile builder image is selected with `--build-arg GO_VERSION=<version>`.
 
+### Helm Chart
+
+`deploy/helm/blitz-engine` ships two release profiles:
+
+```bash
+# HPA mode (default): blitz-engine-stable autoscales 1..5 pods at 60% CPU (needs metrics-server)
+helm install blitz-engine deploy/helm/blitz-engine
+
+# Canary 90/10 mode: 9 x v1-stable + 1 x v2-canary behind one Service (HPA off)
+helm install blitz-engine deploy/helm/blitz-engine --set canary.enabled=true --set autoscaling.enabled=false
+```
+
+Both profiles enforce the non-root/read-only security context, `100m/64Mi` requests and `500m/128Mi` limits, a `PodDisruptionBudget` (`minAvailable: 1`), and a default-deny `NetworkPolicy` (ingress on TCP `8080` only). `--set serviceMonitor.enabled=true` adds a Prometheus Operator `ServiceMonitor`; `--set canary.imageTag=<tag>` rolls a different build to the canary.
+
+```bash
+# Render tests and schema validation (helm / kubeconform on PATH)
+sh hack/test-helm.sh
+helm template blitz-engine deploy/helm/blitz-engine | kubeconform -strict -summary -
+```
+
 ---
 
 ## Project Documentation
@@ -109,4 +129,4 @@ docker run --rm --read-only -p 8080:8080 -e APP_VERSION=v2-canary blitz-engine:d
 
 ## Status
 
-> Done: Go simulation engine, HTTP server with graceful shutdown, Prometheus telemetry, `blitz-loadgen`, and the Distroless Docker image. In progress: Helm chart, Kind cluster, Makefile, and CI pipeline.
+> Done: Go simulation engine, HTTP server with graceful shutdown, Prometheus telemetry, `blitz-loadgen`, the Distroless Docker image, and the Helm chart (HPA v2 and Canary 90/10 profiles). In progress: Kind cluster, Makefile, and CI pipeline.
