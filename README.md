@@ -86,14 +86,14 @@ go run ./cmd/server
 go run ./cmd/loadgen \
   --url http://localhost:8080/api/v1/simulate \
   --rps 50 --duration 30s --concurrency 16 \
-  --simulations 10000 --upset-factor 0.15 --chaos-ms 0 --timeout 10s
+  --simulations 10000 --upset-factor 0.15 --chaos-ms 0 --timeout 10s --keepalive=true
 
-# Build and run the hardened Distroless image (~15 MB, UID 65532)
+# Build and run the hardened Distroless image (14.9 MB, UID 65532)
 docker build -t blitz-engine:dev .
 docker run --rm --read-only -p 8080:8080 -e APP_VERSION=v2-canary blitz-engine:dev
 ```
 
-`blitz-loadgen` prints a consolidated report: total requests, achieved RPS, success/error rates (`4xx`/`5xx`/transport), latency `min`/`p50`/`p95`/`p99`/`max`, and the traffic split by `X-App-Version`. It exits with `1` if no request succeeded, so it can gate CI smoke tests.
+`blitz-loadgen` prints a consolidated report: total requests, achieved RPS, success/error rates (`4xx`/`5xx`/transport), latency `min`/`p50`/`p95`/`p99`/`max`, and the traffic split by `X-App-Version`. It exits with `1` if no request succeeded, so it can gate CI smoke tests. kube-proxy balances per TCP connection, so measure a canary split with `--keepalive=false` (one connection per request) from inside the cluster.
 
 > Building requires Go 1.27 (the `go` directive in `go.mod`; dependencies need Go >= 1.26). The Dockerfile builder image is selected with `--build-arg GO_VERSION=<version>`.
 
@@ -112,10 +112,37 @@ helm install blitz-engine deploy/helm/blitz-engine --set canary.enabled=true --s
 Both profiles enforce the non-root/read-only security context, `100m/64Mi` requests and `500m/128Mi` limits, a `PodDisruptionBudget` (`minAvailable: 1`), and a default-deny `NetworkPolicy` (ingress on TCP `8080` only). `--set serviceMonitor.enabled=true` adds a Prometheus Operator `ServiceMonitor`; `--set canary.imageTag=<tag>` rolls a different build to the canary.
 
 ```bash
-# Render tests and schema validation (helm / kubeconform on PATH)
-sh hack/test-helm.sh
-helm template blitz-engine deploy/helm/blitz-engine | kubeconform -strict -summary -
+make helm-lint helm-test helm-validate   # lint, render tests, kubeconform schema validation
 ```
+
+---
+
+## Kind Cluster, Makefile & Live Checks
+
+Prerequisites: Docker, `kind` v0.33.0, `helm` v3.22.2, `kubectl`, GNU `make`, Go 1.27. On Windows, run `make` from Git Bash. `make help` lists every target.
+
+```bash
+make check                       # gofmt, vet, golangci-lint, race tests, Helm lint + render tests
+make e2e                         # build images -> Kind cluster (1 control-plane + 2 workers, metrics-server)
+                                 # -> load images -> helm deploy (HPA mode) -> in-cluster smoke test
+make verify-hpa                  # live: load drives scale-out above 1 replica, then back to 1
+make verify-canary               # live: Canary 90/10 mode, measures the X-App-Version split
+make load LOAD_ARGS="--rps 40 --duration 2m --simulations 20000"   # ad hoc in-cluster load
+make kind-down                   # delete the cluster
+```
+
+Every cluster target names the `kind-blitz` context explicitly, so the current kubectl context is never used. The smoke test and the load run from pods inside the cluster: they go through the Service and the NetworkPolicy like real traffic, and `kube-proxy` balances them across all pods (a `port-forward` would pin one pod).
+
+**Measured on Kind (kindest/node v1.37.0):**
+
+| Check | Result |
+| :--- | :--- |
+| Image size | `blitz-engine` 14.94 MB (uncompressed layers), budget 15 MB |
+| HPA scale-out | 40 rps × 20,000 simulations: CPU 349–500% of requests; desired 3 after ~30s, 3 pods at ~47s, 5 pods (max) at ~57s |
+| HPA scale-down | load stopped → CPU back to 1% in ~40s → 60s stabilization window → 1 pod ~104s after the load stopped |
+| Canary 90/10 | 3,015 requests at 50 rps with `--keepalive=false`: 90.22% `v1-stable` / 9.78% `v2-canary`, 0 errors, p50 1.8 ms |
+
+CI (`.github/workflows/ci.yaml`) runs lint, race tests + the zero-allocation benchmark gate, the Helm checks, then builds `blitz-engine:ci`, enforces the 15 MB budget, and smoke-tests a fresh Kind cluster. The live HPA and canary checks stay local: they take minutes and need a quiet host to measure CPU-driven scaling.
 
 ---
 
@@ -129,4 +156,4 @@ helm template blitz-engine deploy/helm/blitz-engine | kubeconform -strict -summa
 
 ## Status
 
-> Done: Go simulation engine, HTTP server with graceful shutdown, Prometheus telemetry, `blitz-loadgen`, the Distroless Docker image, and the Helm chart (HPA v2 and Canary 90/10 profiles). In progress: Kind cluster, Makefile, and CI pipeline.
+> Done: Go simulation engine, HTTP server with graceful shutdown, Prometheus telemetry, `blitz-loadgen`, the Distroless Docker image, the Helm chart (HPA v2 and Canary 90/10 profiles), the Kind cluster with live HPA and canary checks, the `Makefile`, and the GitHub Actions CI pipeline.

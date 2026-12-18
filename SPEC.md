@@ -15,7 +15,7 @@
 blitz-k8s/
 ├── .github/
 │   └── workflows/
-│       └── ci.yaml                     # Lint, race tests, Helm lint, Kind E2E smoke test
+│       └── ci.yaml                     # Lint, race tests, Helm checks, image size gate, Kind smoke test
 ├── cmd/
 │   ├── server/                         # blitz-engine HTTP API entrypoint
 │   └── loadgen/                        # blitz-loadgen concurrent CLI entrypoint
@@ -25,9 +25,17 @@ blitz-k8s/
 │   ├── helm/
 │   │   └── blitz-engine/               # Helm v3 chart (Deployments, Service, HPA, PDB, NetPol, ServiceMonitor)
 │   │       └── templates/
-│   └── kind/                           # Local multi-node Kind cluster configuration
+│   └── kind/
+│       ├── cluster-config.yaml         # Local multi-node Kind cluster configuration
+│       └── metrics-server/             # metrics-server kustomization (+ --kubelet-insecure-tls)
 ├── hack/
-│   └── test-helm.sh                    # Helm chart render tests (SPEC section 8.3)
+│   ├── lib.sh                          # Shared helpers for the cluster scripts
+│   ├── kind-up.sh                      # Creates the Kind cluster and installs metrics-server
+│   ├── smoke.sh                        # In-cluster HTTP smoke test (section 9)
+│   ├── load.sh                         # Runs blitz-loadgen inside the cluster
+│   ├── verify-hpa.sh                   # Live HPA scale-out / scale-down check (acceptance 6)
+│   ├── verify-canary.sh                # Live 90/10 canary split check (acceptance 7)
+│   └── test-helm.sh                    # Helm chart render tests (section 8.3)
 ├── internal/
 │   ├── httpapi/                        # HTTP handlers, middleware, request validation, JSON contracts
 │   ├── simulator/                      # Concurrent Monte Carlo worker pool & Elo simulation engine
@@ -237,15 +245,18 @@ On `SIGTERM` or `SIGINT`:
   - `GO_VERSION` must satisfy the `go` directive in `go.mod`: official Go images set `GOTOOLCHAIN=local`, and the pinned dependencies (`prometheus/client_golang` v1.25, `golang.org/x/*`) require Go >= 1.26, so a `golang:1.23-alpine` builder cannot compile the module.
 - **Runtime stage:** `gcr.io/distroless/static-debian12:nonroot`.
 - Runs as non-root user (`UID 65532`), read-only filesystem compatible, exposes port `8080`.
-- Target final image size: **< 15 MB**.
+- Target final image size: **< 15 MB** (15,000,000 bytes), measured as the sum of the uncompressed layer sizes (`docker history`). `docker image inspect .Size` is not used: with the containerd image store it also counts the compressed blobs kept on disk.
+- **Loadgen stage (`docker build --target loadgen`):** `blitz-loadgen` on the same distroless base, `UID 65532`, entrypoint `/blitz-loadgen`. It is declared before the engine stage, so a plain `docker build` still produces the engine image.
 
 ---
 
 ## 8. Kubernetes, Kind & Helm Chart (`deploy/`)
 
 ### 8.1 Local Kind Cluster (`deploy/kind/cluster-config.yaml`)
-- Multi-node cluster: **1 `control-plane` + 2 `worker` nodes**.
-- `metrics-server` deployed and patched with `--kubelet-insecure-tls` so `kubectl top pods` and HPA v2 function reliably in Kind.
+- Multi-node cluster: **1 `control-plane` + 2 `worker` nodes**, all on `kindest/node:v1.37.0` pinned by digest (the kind v0.33.0 default).
+- Cluster name `blitz` (kubectl context `kind-blitz`); the release runs in namespace `blitz`. Every cluster target passes the context explicitly instead of using the current one.
+- `metrics-server` v0.9.2 deployed from `deploy/kind/metrics-server` (upstream release manifest + `--kubelet-insecure-tls` patch via kustomize), so `kubectl top pods` and HPA v2 function reliably in Kind and re-applying it is a no-op.
+- Images reach the nodes with `kind load docker-image`; Kind deploys set `image.pullPolicy=Never` so a missing image fails fast instead of trying a registry.
 
 ### 8.2 Helm Chart v3 (`deploy/helm/blitz-engine`)
 - Chart `apiVersion: v2` (installs with Helm 3 and Helm 4), `kubeVersion: >=1.23.0-0`.
@@ -290,13 +301,19 @@ On `SIGTERM` or `SIGINT`:
 
 ## 9. CI/CD & Automation
 
-- **`Makefile`:** Standardized targets for local build, unit/race tests, benchmarks, linting, Docker build, Kind lifecycle, Helm lint/deploy (standard & canary), smoke tests, and load tests.
-- **GitHub Actions (`.github/workflows/ci.yaml`):**
-  1. `golangci-lint`
-  2. `go test -race -cover ./...`
-  3. `helm lint deploy/helm/blitz-engine`
-  4. Build Docker image (`blitz-engine:ci`) and verify size `< 15 MB`
-  5. Spin up ephemeral `kind` cluster, load image, deploy Helm chart, wait for rollout, and execute HTTP smoke tests (`/healthz`, `/readyz`, `/metrics`, `POST /api/v1/simulate`).
+- **`Makefile`** (`make help` lists every target; on Windows run it from Git Bash). Variables: `CLUSTER=blitz`, `NAMESPACE=blitz`, `RELEASE=blitz-engine`, `IMAGE=blitz-engine`, `LOADGEN_IMAGE=blitz-loadgen`, `TAG=dev`, `IMAGE_SIZE_LIMIT=15000000`, `KUBECONFORM_VERSION=v0.8.0`.
+  - Go: `fmt`, `fmt-check`, `vet`, `lint`, `test` (`go test -race -cover ./...`), `test-docker` (same in a `golang` container, the default for `check` on Windows), `bench` (fails unless `BenchmarkSimulateSingleIteration` reports `0 allocs/op`), `build`, `check` (all static checks and tests).
+  - Helm: `helm-lint`, `helm-test` (`hack/test-helm.sh`), `helm-validate` (kubeconform on the default, canary and ServiceMonitor profiles).
+  - Images: `docker-build` (engine + loadgen), `docker-size` (the `< 15 MB` gate).
+  - Kind: `kind-up`, `kind-down`, `kind-load`, `deploy` (HPA mode), `deploy-canary` (Canary 90/10 mode), `smoke`, `e2e` (build → cluster → load → deploy → smoke).
+  - Live checks: `load` (in-cluster `blitz-loadgen`, `LOAD_ARGS`), `verify-hpa` (acceptance 6: switches to HPA mode, waits for a 1-replica baseline, loads the Service until replicas exceed 1, stops the load and waits for 1 replica), `verify-canary` (acceptance 7: switches to Canary mode, waits for all 10 endpoints, runs `blitz-loadgen --keepalive=false` for 60s at 50 rps and requires a `v2-canary` share within `[6%, 14%]` with 0 errors).
+- **Smoke test (`hack/smoke.sh`):** first waits until no release pod is terminating (pods removed by an upgrade keep serving through their readiness drain and answer `/readyz` with `503`), then runs from a short-lived in-cluster `curlimages/curl` pod, so requests traverse the Service and the NetworkPolicy; checks `/healthz` (`"status":"ok"`), `/readyz` (`"status":"ready"`), `POST /api/v1/simulate` (200, `X-App-Version` header, 32 teams) and `/metrics` (`blitz_http_requests_total`). Every request has a 10s limit.
+- **GitHub Actions (`.github/workflows/ci.yaml`)** on pull requests and pushes to `main`; read-only token, third-party actions pinned by commit SHA, superseded runs canceled:
+  1. `lint`: `golangci-lint` (v2.15.0), `make fmt-check vet`.
+  2. `test`: `make test bench` (`go test -race -cover ./...` plus the zero-allocation gate).
+  3. `helm`: `make helm-lint helm-test helm-validate` (Helm v3.22.2).
+  4. `e2e` (after 1–3): build `blitz-engine:ci` and `blitz-loadgen:ci`, verify size `< 15 MB`, spin up an ephemeral Kind cluster, load the images, deploy the chart (`--wait`), and run the smoke test. Dumps cluster state on failure.
+- The live HPA and canary checks are not part of CI: they take minutes and need a quiet host to measure CPU-driven scaling.
 
 ---
 
