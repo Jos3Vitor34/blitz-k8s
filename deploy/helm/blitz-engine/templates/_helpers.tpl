@@ -133,3 +133,22 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
 {{- end }}
+
+{{/*
+"true" when the HPA owns the stable track: autoscaling on and canary off.
+Canary mode pins a fixed 9:1 replica split, so it always wins over autoscaling.
+*/}}
+{{- define "blitz-engine.hpaEnabled" -}}
+{{- if and .Values.autoscaling.enabled (not .Values.canary.enabled) }}true{{ end }}
+{{- end }}
+
+{{/*
+Stable replica count as YAML-friendly text; empty when the HPA owns it.
+*/}}
+{{- define "blitz-engine.stableReplicas" -}}
+{{- if .Values.canary.enabled }}
+{{- .Values.canary.stableReplicas }}
+{{- else if not (include "blitz-engine.hpaEnabled" .) }}
+{{- .Values.stable.replicas }}
+{{- end }}
+{{- end }}

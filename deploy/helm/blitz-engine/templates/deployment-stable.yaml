@@ -1,1 +1,2 @@
-{{- include "blitz-engine.deployment" (dict "root" $ "track" "stable" "appVersion" .Values.stable.appVersion "replicas" .Values.stable.replicas "imageTag" .Values.image.tag) }}
+{{- $replicas := include "blitz-engine.stableReplicas" . }}
+{{- include "blitz-engine.deployment" (dict "root" $ "track" "stable" "appVersion" .Values.stable.appVersion "replicas" (ternary nil (atoi $replicas) (empty $replicas)) "imageTag" .Values.image.tag) }}

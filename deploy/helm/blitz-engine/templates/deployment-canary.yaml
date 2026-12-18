@@ -1,0 +1,3 @@
+{{- if .Values.canary.enabled }}
+{{- include "blitz-engine.deployment" (dict "root" $ "track" "canary" "appVersion" .Values.canary.appVersion "replicas" .Values.canary.replicas "imageTag" (default .Values.image.tag .Values.canary.imageTag)) }}
+{{- end }}
