@@ -97,6 +97,26 @@ O `blitz-loadgen` imprime um relatório consolidado: total de requisições, RPS
 
 > O build requer Go 1.27 (diretiva `go` do `go.mod`; as dependências exigem Go >= 1.26). A imagem do estágio builder é escolhida com `--build-arg GO_VERSION=<versão>`.
 
+### Helm Chart
+
+`deploy/helm/blitz-engine` oferece dois perfis de release:
+
+```bash
+# Modo HPA (padrão): blitz-engine-stable escala de 1 a 5 pods com 60% de CPU (requer metrics-server)
+helm install blitz-engine deploy/helm/blitz-engine
+
+# Modo Canary 90/10: 9 x v1-stable + 1 x v2-canary atrás do mesmo Service (HPA desligado)
+helm install blitz-engine deploy/helm/blitz-engine --set canary.enabled=true --set autoscaling.enabled=false
+```
+
+Os dois perfis aplicam o security context non-root/somente leitura, requests de `100m/64Mi` e limits de `500m/128Mi`, um `PodDisruptionBudget` (`minAvailable: 1`) e uma `NetworkPolicy` default-deny (ingress apenas em TCP `8080`). `--set serviceMonitor.enabled=true` adiciona um `ServiceMonitor` do Prometheus Operator; `--set canary.imageTag=<tag>` publica outro build no canary.
+
+```bash
+# Testes de renderização e validação de schema (helm / kubeconform no PATH)
+sh hack/test-helm.sh
+helm template blitz-engine deploy/helm/blitz-engine | kubeconform -strict -summary -
+```
+
 ---
 
 ## Documentação do Projeto
@@ -109,4 +129,4 @@ O `blitz-loadgen` imprime um relatório consolidado: total de requisições, RPS
 
 ## Status
 
-> Concluído: motor de simulação em Go, servidor HTTP com graceful shutdown, telemetria Prometheus, `blitz-loadgen` e imagem Docker Distroless. Em andamento: Helm Chart, cluster Kind, Makefile e pipeline de CI.
+> Concluído: motor de simulação em Go, servidor HTTP com graceful shutdown, telemetria Prometheus, `blitz-loadgen`, imagem Docker Distroless e Helm Chart (perfis HPA v2 e Canary 90/10). Em andamento: cluster Kind, Makefile e pipeline de CI.

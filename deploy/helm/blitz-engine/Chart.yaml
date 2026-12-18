@@ -1,0 +1,15 @@
+apiVersion: v2
+name: blitz-engine
+description: NFL Monte Carlo season and playoff simulation engine with HPA v2 and Canary 90/10 release modes.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+# autoscaling/v2 is GA since Kubernetes 1.23.
+kubeVersion: ">=1.23.0-0"
+home: https://github.com/Jos3Vitor34/blitz-k8s
+sources:
+  - https://github.com/Jos3Vitor34/blitz-k8s
+keywords:
+  - monte-carlo
+  - hpa
+  - canary

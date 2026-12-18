@@ -101,7 +101,26 @@ golangci-lint run ./...
 helm lint deploy/helm/blitz-engine
 helm template blitz-engine deploy/helm/blitz-engine > /dev/null
 helm template blitz-engine deploy/helm/blitz-engine --set canary.enabled=true --set autoscaling.enabled=false > /dev/null
+sh hack/test-helm.sh   # render tests for every SPEC.md 8.2 value
 ```
+
+**Helm on Windows:** the dev machine has no `helm` or `kubeconform`. Run them from Docker in Git Bash (keep `alpine/helm` on Helm 3):
+
+```bash
+# Render tests (includes helm lint --strict for both profiles)
+MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/src:ro" -w /src \
+  --entrypoint sh alpine/helm:3.22.2 hack/test-helm.sh
+
+# Schema validation; repeat with --set canary.enabled=true --set autoscaling.enabled=false
+# and with --set serviceMonitor.enabled=true
+MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/src:ro" -w /src alpine/helm:3.22.2 \
+  template blitz-engine deploy/helm/blitz-engine \
+  | MSYS_NO_PATHCONV=1 docker run --rm -i ghcr.io/yannh/kubeconform:latest -strict -summary \
+    -schema-location default \
+    -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' -
+```
+
+With `core.autocrlf=true` the templates check out with CRLF; `hack/test-helm.sh` strips it, and `.gitattributes` keeps `*.sh` on LF so scripts run in Linux containers.
 
 **Race detector on Windows:** `-race` requires cgo and a C compiler. The Windows dev machine has no `gcc`, so `go test -race` fails there with `-race requires cgo`. Run it in a Linux container instead (the Debian-based `golang` image ships `gcc`; Alpine does not). From Git Bash:
 
@@ -151,7 +170,9 @@ Skip a skill only when it clearly does not apply (e.g., a one-line typo fix); wh
 ### 8.3 GitHub (`github` MCP server & `gh` CLI)
 
 - Use the `github` MCP tools (`mcp__github__*`) or the `gh` CLI for repository operations on `Jos3Vitor34/blitz-k8s`: issues, pull requests, PR reviews/comments, CI status, and file lookups.
-- Never commit to `main` directly: work on a `feat/*` / `fix/*` branch and open a pull request against `main`.
+- `main` only receives changes through a GitHub pull request — never by a direct commit, a local `git merge` + push, or a force push. This is a strict project convention with no exceptions.
+- Workflow: create a `feat/*` / `fix/*` branch from `main` → commit → push → `gh pr create --base main` → review (`/code-review`) and green CI (once `ci.yaml` exists) → merge on GitHub → delete the branch.
+- Agents never merge a pull request on their own initiative: the user merges, or explicitly asks the agent to. If the user asks for a local merge into `main`, point out this rule and offer the PR flow instead.
 - Commit and push only when the user asks. Before opening a PR, run the section 6 checklist; PR descriptions are written in English and summarize contract changes (`SPEC.md`) and README updates.
 - Never commit secrets (`.env`, credentials, `.claude/settings.local.json`) or build output (`bin/`, `*.exe`).
 - Before posting `@mentions` in issues or PRs, make sure they refer to real GitHub logins; wrap placeholders and code in backticks.

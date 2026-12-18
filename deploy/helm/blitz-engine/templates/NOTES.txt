@@ -1,0 +1,13 @@
+blitz-engine {{ .Chart.AppVersion }} installed as release "{{ .Release.Name }}" in namespace "{{ .Release.Namespace }}".
+
+{{- if .Values.canary.enabled }}
+Mode: Canary — {{ .Values.canary.stableReplicas }} x {{ .Values.stable.appVersion }} + {{ .Values.canary.replicas }} x {{ .Values.canary.appVersion }} behind one Service (HPA disabled).
+{{- else if include "blitz-engine.hpaEnabled" . }}
+Mode: HPA — {{ include "blitz-engine.fullname" . }}-stable scales {{ .Values.autoscaling.minReplicas }}..{{ .Values.autoscaling.maxReplicas }} at {{ .Values.autoscaling.targetCPUUtilizationPercentage }}% CPU (needs metrics-server).
+{{- else }}
+Mode: static — {{ .Values.stable.replicas }} x {{ .Values.stable.appVersion }}.
+{{- end }}
+
+Try it:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "blitz-engine.fullname" . }} 8080:{{ .Values.service.port }}
+  curl -s -X POST localhost:8080/api/v1/simulate -d '{"simulations":1000}'

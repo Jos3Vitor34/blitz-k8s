@@ -26,6 +26,8 @@ blitz-k8s/
 │   │   └── blitz-engine/               # Helm v3 chart (Deployments, Service, HPA, PDB, NetPol, ServiceMonitor)
 │   │       └── templates/
 │   └── kind/                           # Local multi-node Kind cluster configuration
+├── hack/
+│   └── test-helm.sh                    # Helm chart render tests (SPEC section 8.3)
 ├── internal/
 │   ├── httpapi/                        # HTTP handlers, middleware, request validation, JSON contracts
 │   ├── simulator/                      # Concurrent Monte Carlo worker pool & Elo simulation engine
@@ -244,11 +246,15 @@ On `SIGTERM` or `SIGINT`:
 - `metrics-server` deployed and patched with `--kubelet-insecure-tls` so `kubectl top pods` and HPA v2 function reliably in Kind.
 
 ### 8.2 Helm Chart v3 (`deploy/helm/blitz-engine`)
-- **Service:** `ClusterIP` on port `80` targeting container port `8080`, selecting `app: blitz-engine` (shared across stable and canary pods).
-- **Deployments:**
-  - `blitz-engine-stable`: `APP_VERSION=v1-stable`. Default `replicas: 1` (HPA mode) or `replicas: 9` (Canary 90/10 mode).
-  - `blitz-engine-canary`: rendered when `canary.enabled=true`, `APP_VERSION=v2-canary`, `replicas: 1`.
-  - Both share label `app: blitz-engine` plus version label `version: stable` / `version: canary`.
+- Chart `apiVersion: v2` (installs with Helm 3 and Helm 4), `kubeVersion: >=1.23.0-0`.
+- **Selector labels:** every resource selects on `app: blitz-engine`, `app.kubernetes.io/name: blitz-engine`, and `app.kubernetes.io/instance: <release>`, so two releases in one namespace never route to each other's pods.
+- **Service:** `ClusterIP` on port `80` (port name `http`) targeting container port `8080`, selecting the shared selector labels without a `version` label (spans stable and canary pods).
+- **Deployments** (named `<fullname>-stable` / `<fullname>-canary`; `blitz-engine-stable` / `blitz-engine-canary` for release `blitz-engine`):
+  - `blitz-engine-stable`: `APP_VERSION=v1-stable`. In HPA mode `spec.replicas` is omitted so the HPA owns the count (starts at `1`); `replicas: 9` in Canary 90/10 mode; `stable.replicas` (`1`) when both modes are off.
+  - `blitz-engine-canary`: rendered when `canary.enabled=true`, `APP_VERSION=v2-canary`, `replicas: 1`, image tag `canary.imageTag` (defaults to `image.tag`).
+  - Both share label `app: blitz-engine` plus version label `version: stable` / `version: canary`. Each Deployment's selector includes its `version` label so the two ReplicaSets never overlap.
+  - `terminationGracePeriodSeconds: 30` (covers the 3s readiness drain plus the 15s shutdown timeout) and `automountServiceAccountToken: false` (the app never calls the Kubernetes API).
+- **Mode values:** `autoscaling.enabled` (default `true`), `canary.enabled` (default `false`). Canary mode always wins: with `canary.enabled=true` the HPA is not rendered, whatever `autoscaling.enabled` says.
 - **SecurityContext (Pod & Container):**
   - `runAsNonRoot: true`
   - `runAsUser: 65532`
@@ -260,19 +266,23 @@ On `SIGTERM` or `SIGINT`:
   - `requests`: `cpu: 100m`, `memory: 64Mi`
   - `limits`: `cpu: 500m`, `memory: 128Mi`
 - **Probes:**
-  - `livenessProbe`: `HTTP GET /healthz:8080`
-  - `readinessProbe`: `HTTP GET /readyz:8080`
+  - `livenessProbe`: `HTTP GET /healthz:8080` (`periodSeconds: 10`, `failureThreshold: 3`)
+  - `readinessProbe`: `HTTP GET /readyz:8080` (`periodSeconds: 5`, `failureThreshold: 1`)
 - **HPA v2 (`autoscaling/v2`):**
   - Targets `blitz-engine-stable` (enabled when `autoscaling.enabled=true` and `canary.enabled=false`).
   - `minReplicas: 1`, `maxReplicas: 5`, target average CPU utilization `60%`.
   - `behavior.scaleUp`: `stabilizationWindowSeconds: 0`, policy max `2` pods per `15` seconds.
   - `behavior.scaleDown`: `stabilizationWindowSeconds: 60`.
-- **PodDisruptionBudget (`policy/v1`):** `minAvailable: 1`, selecting `app: blitz-engine`.
-- **NetworkPolicy (`networking.k8s.io/v1`):**
-  - Default-deny ingress and egress for `app: blitz-engine`.
-  - Explicit ingress allow on TCP `8080` for application traffic and Prometheus scraping.
-  - Zero egress required (fully self-contained binary).
-- **ServiceMonitor (`monitoring.coreos.com/v1`):** Optional (`serviceMonitor.enabled: false` by default), scrapes `/metrics` on port `http`.
+- **PodDisruptionBudget (`policy/v1`):** `minAvailable: 1`, selecting `app: blitz-engine` (both tracks). Toggle: `podDisruptionBudget.enabled` (default `true`).
+- **NetworkPolicy (`networking.k8s.io/v1`):** toggle `networkPolicy.enabled` (default `true`).
+  - Default-deny ingress and egress for `app: blitz-engine` (`policyTypes: [Ingress, Egress]`).
+  - Explicit ingress allow on TCP `8080` from any source for application traffic and Prometheus scraping.
+  - Zero egress required (fully self-contained binary): `egress: []`.
+- **ServiceMonitor (`monitoring.coreos.com/v1`):** Optional (`serviceMonitor.enabled: false` by default), scrapes `/metrics` on port `http` every `serviceMonitor.interval` (`15s`); `serviceMonitor.labels` adds labels for the Prometheus selector.
+
+### 8.3 Chart Verification
+- `hack/test-helm.sh` renders the chart in the HPA, Canary, static and ServiceMonitor profiles and asserts every value in section 8.2 (POSIX `sh`, needs `helm` on `PATH`).
+- Rendered manifests are validated with `kubeconform -strict` against the Kubernetes schemas and the CRDs catalog (ServiceMonitor).
 
 ---
 
