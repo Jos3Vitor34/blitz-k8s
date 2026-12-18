@@ -256,7 +256,7 @@ On `SIGTERM` or `SIGINT`:
 - Multi-node cluster: **1 `control-plane` + 2 `worker` nodes**, all on `kindest/node:v1.37.0` pinned by digest (the kind v0.33.0 default).
 - Cluster name `blitz` (kubectl context `kind-blitz`); the release runs in namespace `blitz`. Every cluster target passes the context explicitly instead of using the current one.
 - `metrics-server` v0.9.2 deployed from `deploy/kind/metrics-server` (upstream release manifest + `--kubelet-insecure-tls` patch via kustomize), so `kubectl top pods` and HPA v2 function reliably in Kind and re-applying it is a no-op.
-- Images reach the nodes with `kind load docker-image`; Kind deploys set `image.pullPolicy=Never` so a missing image fails fast instead of trying a registry.
+- Images reach the nodes with `kind load docker-image`; Kind deploys set `image.repository=$(IMAGE)`, `image.tag=$(TAG)` and `image.pullPolicy=Never` (a missing image fails fast instead of trying a registry), plus a `blitz-engine/image-id` pod annotation holding the local image ID, so rebuilding an image under the same tag rolls the pods.
 
 ### 8.2 Helm Chart v3 (`deploy/helm/blitz-engine`)
 - Chart `apiVersion: v2` (installs with Helm 3 and Helm 4), `kubeVersion: >=1.23.0-0`.
