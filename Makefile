@@ -1,0 +1,123 @@
+# blitz-k8s automation: build, test, image, Kind cluster, Helm deploy and live checks.
+# Run `make` (or `make help`) for the target list. On Windows, run make from Git Bash.
+
+SHELL := sh
+.DEFAULT_GOAL := help
+
+# Stop Git Bash from rewriting container paths such as /src in docker arguments.
+export MSYS_NO_PATHCONV := 1
+
+CLUSTER             ?= blitz
+NAMESPACE           ?= blitz
+RELEASE             ?= blitz-engine
+CHART               := deploy/helm/blitz-engine
+IMAGE               ?= blitz-engine
+LOADGEN_IMAGE       ?= blitz-loadgen
+TAG                 ?= dev
+GO_VERSION          ?= 1.27
+KUBECONFORM_VERSION ?= v0.8.0
+# SPEC.md section 7: the engine image must stay under 15 MB.
+IMAGE_SIZE_LIMIT    ?= 15000000
+
+KUBECONFORM_CRD_SCHEMAS := https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json
+
+# -race needs cgo and gcc, which the Windows dev machine lacks: run it in Docker there.
+ifeq ($(OS),Windows_NT)
+EXE         := .exe
+TEST_TARGET ?= test-docker
+else
+EXE         :=
+TEST_TARGET ?= test
+endif
+
+.PHONY: help
+help: ## List the available targets
+	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z0-9_-]+:.*## / { printf "  %-15s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
+
+##@ Go
+
+.PHONY: fmt
+fmt: ## Format Go sources (gofmt -s -w)
+	gofmt -s -w .
+
+.PHONY: fmt-check
+fmt-check: ## Fail when any Go file is not gofmt-formatted
+	@files="$$(gofmt -s -l .)"; \
+	if [ -n "$$files" ]; then echo "gofmt needed on:"; echo "$$files"; exit 1; fi; \
+	echo "gofmt: ok"
+
+.PHONY: vet
+vet: ## Run go vet
+	go vet ./...
+
+.PHONY: lint
+lint: ## Run golangci-lint
+	golangci-lint run ./...
+
+.PHONY: test
+test: ## Run unit tests with the race detector and coverage (needs cgo)
+	go test -race -cover ./...
+
+.PHONY: test-docker
+test-docker: ## Run the race tests inside a golang container (for hosts without gcc)
+	docker run --rm -v "$(CURDIR):/src:ro" -w /src -e GOFLAGS=-buildvcs=false \
+		golang:$(GO_VERSION) go test -race -cover ./...
+
+.PHONY: bench
+bench: ## Run simulator benchmarks and require 0 allocs/op per iteration
+	@out="$$(go test -run '^$$' -bench . -benchmem ./internal/simulator/...)" || { echo "$$out"; exit 1; }; \
+	echo "$$out"; \
+	echo "$$out" | grep '^BenchmarkSimulateSingleIteration' | grep -q ' 0 allocs/op' || \
+		{ echo "BenchmarkSimulateSingleIteration must report 0 allocs/op"; exit 1; }
+
+.PHONY: build
+build: ## Build blitz-engine and blitz-loadgen into bin/
+	go build -trimpath -o bin/blitz-engine$(EXE) ./cmd/server
+	go build -trimpath -o bin/blitz-loadgen$(EXE) ./cmd/loadgen
+
+.PHONY: check
+check: fmt-check vet lint $(TEST_TARGET) helm-lint helm-test ## Run every static check and test
+	@echo "check: all green"
+
+##@ Helm
+
+.PHONY: helm-lint
+helm-lint: ## Lint the chart in the HPA and Canary profiles
+	helm lint $(CHART) --strict
+	helm lint $(CHART) --strict --set canary.enabled=true --set autoscaling.enabled=false
+
+.PHONY: helm-test
+helm-test: ## Run the chart render tests
+	sh hack/test-helm.sh
+
+.PHONY: helm-validate
+helm-validate: ## Validate rendered manifests with kubeconform (default, canary, ServiceMonitor)
+	@# Render before piping: sh has no pipefail, so a failed render would
+	@# otherwise reach kubeconform as empty input and "validate" 0 resources.
+	@for profile in "" "--set canary.enabled=true --set autoscaling.enabled=false" "--set serviceMonitor.enabled=true"; do \
+		echo "kubeconform profile: $${profile:-default}"; \
+		manifests="$$(helm template $(RELEASE) $(CHART) $$profile)" || exit 1; \
+		[ -n "$$manifests" ] || { echo "helm template rendered nothing"; exit 1; }; \
+		printf '%s\n' "$$manifests" | \
+			docker run --rm -i ghcr.io/yannh/kubeconform:$(KUBECONFORM_VERSION) -strict -summary \
+				-schema-location default -schema-location '$(KUBECONFORM_CRD_SCHEMAS)' - || exit 1; \
+	done
+
+##@ Images
+
+.PHONY: docker-build
+docker-build: ## Build the engine and loadgen images ($(IMAGE):$(TAG), $(LOADGEN_IMAGE):$(TAG))
+	docker build -t $(IMAGE):$(TAG) .
+	docker build --target loadgen -t $(LOADGEN_IMAGE):$(TAG) .
+
+.PHONY: docker-size
+docker-size: ## Fail when the engine image exceeds IMAGE_SIZE_LIMIT bytes (15 MB)
+	@# Sum the uncompressed layer sizes: with the containerd image store,
+	@# `docker image inspect .Size` also counts the compressed blobs kept on disk.
+	@sizes="$$(docker history --human=false --format '{{.Size}}' $(IMAGE):$(TAG))" || exit 1; \
+	size="$$(printf '%s\n' "$$sizes" | awk '{ s += $$1 } END { printf "%d", s }')"; \
+	mb="$$(awk -v s="$$size" 'BEGIN { printf "%.2f", s / 1000000 }')"; \
+	if [ "$$size" -gt "$(IMAGE_SIZE_LIMIT)" ]; then \
+		echo "$(IMAGE):$(TAG) is $$mb MB ($$size bytes), over the $(IMAGE_SIZE_LIMIT)-byte limit"; exit 1; \
+	fi; \
+	echo "$(IMAGE):$(TAG) is $$mb MB ($$size bytes), within the $(IMAGE_SIZE_LIMIT)-byte limit"

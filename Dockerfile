@@ -27,7 +27,26 @@ COPY internal/ internal/
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
-    go build -trimpath -ldflags="-s -w -buildid=" -o /out/blitz-engine ./cmd/server
+    go build -trimpath -ldflags="-s -w -buildid=" -o /out/blitz-engine ./cmd/server && \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+    go build -trimpath -ldflags="-s -w -buildid=" -o /out/blitz-loadgen ./cmd/loadgen
+
+# ---------------------------------------------------------------------------
+# Load generator image (`docker build --target loadgen`), used to drive load
+# from inside the cluster. It comes before the engine stage so a plain
+# `docker build` still produces the engine image.
+# ---------------------------------------------------------------------------
+FROM gcr.io/distroless/static-debian12:nonroot AS loadgen
+
+LABEL org.opencontainers.image.title="blitz-loadgen" \
+      org.opencontainers.image.description="Constant-rate load generator for blitz-engine" \
+      org.opencontainers.image.source="https://github.com/Jos3Vitor34/blitz-k8s"
+
+COPY --from=builder /out/blitz-loadgen /blitz-loadgen
+
+USER 65532:65532
+
+ENTRYPOINT ["/blitz-loadgen"]
 
 # ---------------------------------------------------------------------------
 # Runtime: distroless static (no shell, no package manager), non-root.
