@@ -4,6 +4,11 @@ bin/
 *.test
 *.out
 coverage.txt
+*.prof
+*.pprof
+
+# Packaged Helm charts (helm package)
+*.tgz
 
 # Environment variables
 .env
@@ -16,12 +21,8 @@ coverage.txt
 .claude/
 
 # Secrets, kubeconfigs, and certificates (extra protection for deploy/ and Kubernetes)
-kubeconfig
-kubeconfig.yaml
-kubeconfig.yml
-*.kubeconfig
-*.kubeconfig.yaml
-*.kubeconfig.yml
+*kubeconfig*
+.kube/
 values-local.yaml
 values-local.yml
 values.local.yaml
