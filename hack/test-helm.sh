@@ -16,16 +16,24 @@ fail() {
 	exit 1
 }
 
+# lf strips carriage returns: on Windows checkouts (core.autocrlf) the templates
+# carry CRLF line endings, which Helm passes through to the rendered output.
+lf() {
+	printf '%s\n' "$1" | tr -d '\r'
+}
+
 # render [helm args...] prints every manifest of the chart.
 render() {
-	helm template "$RELEASE" "$CHART" "$@" || fail "helm template $*"
+	out=$(helm template "$RELEASE" "$CHART" "$@") || fail "helm template $*"
+	lf "$out"
 }
 
 # show <template file> [helm args...] prints a single template.
 show() {
 	tpl=$1
 	shift
-	helm template "$RELEASE" "$CHART" --show-only "templates/$tpl" "$@" || fail "helm template --show-only $tpl $*"
+	out=$(helm template "$RELEASE" "$CHART" --show-only "templates/$tpl" "$@") || fail "helm template --show-only $tpl $*"
+	lf "$out"
 }
 
 assert_contains() {
@@ -104,6 +112,7 @@ test_service() {
 
 test_release_isolation() {
 	out=$(helm template other "$CHART") || fail "helm template other"
+	out=$(lf "$out")
 	assert_contains "$out" "name: other-blitz-engine-stable" "release-prefixed name"
 	assert_contains "$out" "app.kubernetes.io/instance: other" "release instance label"
 	assert_not_contains "$out" "app.kubernetes.io/instance: blitz-engine" "no foreign instance label"
