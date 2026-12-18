@@ -1,6 +1,46 @@
-﻿bin/
+# Go build and test output
+bin/
 *.exe
 *.test
 *.out
 coverage.txt
+
+# Environment variables
 .env
+.env.*
+.envrc
+!.env.example
+
+# Local AI/SDD tooling
+.superpowers/
+.claude/
+
+# Secrets, kubeconfigs, and certificates (extra protection for deploy/ and Kubernetes)
+kubeconfig
+kubeconfig.yaml
+kubeconfig.yml
+*.kubeconfig
+*.kubeconfig.yaml
+*.kubeconfig.yml
+values-local.yaml
+values-local.yml
+values.local.yaml
+values.local.yml
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+*.jks
+# Note: a legitimate Helm template with "secret" in its name must be re-included explicitly here.
+*secret*.yaml
+*secret*.yml
+!**/secret.example.yaml
+!**/secret.example.yml
+
+# Editor/OS
+.zed/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
