@@ -7,34 +7,18 @@
 # in the background on the host (a host-side port-forward bypasses both and,
 # on Windows, outlives `kill`).
 #
-# Env: KUBE_CONTEXT (default kind-blitz), NAMESPACE (blitz), RELEASE (blitz-engine),
-#      SMOKE_TIMEOUT seconds (120), CURL_IMAGE.
+# Env: see hack/lib.sh, plus SMOKE_TIMEOUT seconds (120) and CURL_IMAGE.
 set -eu
 
-# Keep Git Bash from rewriting "/healthz"-style strings passed to kubectl.exe.
-export MSYS_NO_PATHCONV=1
+SCRIPT=SMOKE
+. "$(dirname "$0")/lib.sh"
 
-KUBE_CONTEXT=${KUBE_CONTEXT:-kind-blitz}
-NAMESPACE=${NAMESPACE:-blitz}
-RELEASE=${RELEASE:-blitz-engine}
 SMOKE_TIMEOUT=${SMOKE_TIMEOUT:-120}
 CURL_IMAGE=${CURL_IMAGE:-curlimages/curl:8.24.0}
 POD="blitz-smoke-$(date +%s)"
 
-kctl() {
-	kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" "$@"
-}
-
-cleanup() {
-	kctl delete pod "$POD" --ignore-not-found --wait=false >/dev/null 2>&1 || true
-}
-trap cleanup EXIT
+trap 'delete_pod "$POD"' EXIT
 trap 'exit 130' INT TERM
-
-fail() {
-	echo "SMOKE FAIL: $*" >&2
-	exit 1
-}
 
 # Runs inside the curl pod. Every request has a time limit, so a stuck
 # connection fails the check instead of hanging it.
@@ -91,18 +75,7 @@ kctl get service "$RELEASE" >/dev/null || fail "service $NAMESPACE/$RELEASE not 
 kctl run "$POD" --image="$CURL_IMAGE" --restart=Never --env="RELEASE=$RELEASE" \
 	--command -- sh -c "$CHECKS" >/dev/null
 
-phase=""
-waited=0
-while :; do
-	phase=$(kctl get pod "$POD" -o jsonpath='{.status.phase}')
-	case "$phase" in
-	Succeeded | Failed) break ;;
-	esac
-	[ "$waited" -lt "$SMOKE_TIMEOUT" ] || fail "smoke pod still $phase after ${SMOKE_TIMEOUT}s"
-	sleep 2
-	waited=$((waited + 2))
-done
-
+phase=$(wait_pod_done "$POD" "$SMOKE_TIMEOUT")
 kctl logs "$POD"
 [ "$phase" = Succeeded ] || fail "smoke checks failed (pod $phase)"
 echo "SMOKE OK"

@@ -155,3 +155,21 @@ smoke: ## Smoke-test the deployed release through its Service
 
 .PHONY: e2e
 e2e: docker-build kind-up kind-load deploy smoke ## Build, create the cluster, deploy and smoke-test
+
+##@ Live checks
+
+CLUSTER_ENV := KUBE_CONTEXT=$(KUBE_CONTEXT) NAMESPACE=$(NAMESPACE) RELEASE=$(RELEASE) \
+	LOADGEN_IMAGE=$(LOADGEN_IMAGE):$(TAG)
+LOAD_ARGS   ?= --rps 50 --duration 30s
+
+.PHONY: load
+load: ## Run blitz-loadgen in-cluster against the release (LOAD_ARGS="--rps 40 --duration 2m")
+	$(CLUSTER_ENV) sh hack/load.sh $(LOAD_ARGS)
+
+.PHONY: verify-hpa
+verify-hpa: deploy ## Switch to HPA mode and verify scale-out under load and scale-down after
+	$(CLUSTER_ENV) sh hack/verify-hpa.sh
+
+.PHONY: verify-canary
+verify-canary: deploy-canary ## Switch to Canary mode and verify the ~90/10 traffic split
+	$(CLUSTER_ENV) sh hack/verify-canary.sh
