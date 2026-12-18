@@ -72,6 +72,20 @@ SCRIPT
 
 kctl get service "$RELEASE" >/dev/null || fail "service $NAMESPACE/$RELEASE not found in context $KUBE_CONTEXT"
 
+# `helm --wait` returns once the new pods are ready, but pods removed by the
+# upgrade (e.g. canary -> HPA mode) keep serving for their 3s readiness drain
+# and answer /readyz with 503. Check a settled release, not a rollout.
+waited=0
+while :; do
+	terminating=$(kctl get pods -l "app.kubernetes.io/instance=$RELEASE" \
+		-o jsonpath='{range .items[*]}{.metadata.deletionTimestamp}{"\n"}{end}' | grep -c . || true)
+	[ "$terminating" -eq 0 ] && break
+	[ "$waited" -gt 0 ] || echo "waiting for $terminating terminating pod(s) of $RELEASE"
+	[ "$waited" -lt "$SMOKE_TIMEOUT" ] || fail "$terminating pod(s) still terminating after ${SMOKE_TIMEOUT}s"
+	sleep 2
+	waited=$((waited + 2))
+done
+
 kctl run "$POD" --image="$CURL_IMAGE" --restart=Never --env="RELEASE=$RELEASE" \
 	--command -- sh -c "$CHECKS" >/dev/null
 
