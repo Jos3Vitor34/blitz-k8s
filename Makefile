@@ -18,6 +18,11 @@ GO_VERSION          ?= 1.27
 KUBECONFORM_VERSION ?= v0.8.0
 # SPEC.md section 7: the engine image must stay under 15 MB.
 IMAGE_SIZE_LIMIT    ?= 15000000
+# Cluster targets always name the Kind context, never the current one.
+KUBE_CONTEXT        := kind-$(CLUSTER)
+HELM_DEPLOY         := helm upgrade --install $(RELEASE) $(CHART) --kube-context $(KUBE_CONTEXT) \
+	--namespace $(NAMESPACE) --create-namespace --set image.tag=$(TAG) --set image.pullPolicy=Never \
+	--wait --timeout 3m
 
 KUBECONFORM_CRD_SCHEMAS := https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json
 
@@ -121,3 +126,32 @@ docker-size: ## Fail when the engine image exceeds IMAGE_SIZE_LIMIT bytes (15 MB
 		echo "$(IMAGE):$(TAG) is $$mb MB ($$size bytes), over the $(IMAGE_SIZE_LIMIT)-byte limit"; exit 1; \
 	fi; \
 	echo "$(IMAGE):$(TAG) is $$mb MB ($$size bytes), within the $(IMAGE_SIZE_LIMIT)-byte limit"
+
+##@ Kind cluster
+
+.PHONY: kind-up
+kind-up: ## Create the Kind cluster (1 control-plane + 2 workers) with metrics-server
+	CLUSTER=$(CLUSTER) sh hack/kind-up.sh
+
+.PHONY: kind-down
+kind-down: ## Delete the Kind cluster
+	kind delete cluster --name $(CLUSTER)
+
+.PHONY: kind-load
+kind-load: ## Load the engine and loadgen images into the Kind nodes
+	kind load docker-image $(IMAGE):$(TAG) $(LOADGEN_IMAGE):$(TAG) --name $(CLUSTER)
+
+.PHONY: deploy
+deploy: ## Install or upgrade the release in HPA mode
+	$(HELM_DEPLOY)
+
+.PHONY: deploy-canary
+deploy-canary: ## Install or upgrade the release in Canary 90/10 mode
+	$(HELM_DEPLOY) --set canary.enabled=true --set autoscaling.enabled=false
+
+.PHONY: smoke
+smoke: ## Smoke-test the deployed release through its Service
+	KUBE_CONTEXT=$(KUBE_CONTEXT) NAMESPACE=$(NAMESPACE) RELEASE=$(RELEASE) sh hack/smoke.sh
+
+.PHONY: e2e
+e2e: docker-build kind-up kind-load deploy smoke ## Build, create the cluster, deploy and smoke-test
