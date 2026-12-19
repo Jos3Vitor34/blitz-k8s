@@ -1,0 +1,36 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
+[Semantic Versioning](https://semver.org/). The release workflow publishes the
+section whose heading matches the pushed tag.
+
+## [v1.0.0] - 2026-12-19
+
+First release: every acceptance criterion in `SPEC.md` section 11 is met.
+
+### Added
+
+- `blitz-engine`: concurrent Monte Carlo NFL season and playoff simulator with
+  per-worker `math/rand/v2` PCG generators, `0 allocs/op` per iteration, and
+  cooperative `context.Context` cancellation.
+- HTTP API on the stdlib `net/http` mux: `POST /api/v1/simulate`, `/healthz`,
+  `/readyz`, `/metrics`, `X-App-Version` on every response, `upset_factor`
+  variance and `chaos_ms` latency injection.
+- Graceful shutdown: readiness flips to `503` at once, a 3-second drain delay,
+  then a 15-second in-flight drain, covered by tests over a real listener.
+- Isolated Prometheus registry with request, latency, simulation and in-flight
+  metrics.
+- `blitz-loadgen`: constant-rate load generator with latency percentiles and the
+  traffic split by `X-App-Version`; `--keepalive=false` for per-request balancing.
+- Distroless, non-root image under 15 MB, base images pinned by digest.
+- Helm chart with HPA v2 (1..5 pods at 60% CPU) and Canary 90/10 profiles,
+  `PodDisruptionBudget`, default-deny `NetworkPolicy`, optional `ServiceMonitor`,
+  render tests and kubeconform validation.
+- Kind cluster (1 control-plane + 2 workers, metrics-server), `Makefile`
+  automation, live HPA and canary checks.
+- GitHub Actions: lint, race tests, zero-allocation benchmark gate, Helm checks,
+  image size gate and a Kind smoke test on every pull request; on a version tag,
+  multi-arch (`amd64`, `arm64`) images on GHCR and a GitHub Release.
+
+[v1.0.0]: https://github.com/Jos3Vitor34/blitz-k8s/releases/tag/v1.0.0
