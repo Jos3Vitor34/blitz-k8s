@@ -57,7 +57,7 @@
 ## Tech Stack & Cloud-Native Standards
 
 - **Go 1.27:** `net/http` (stdlib routing), `math/rand/v2`, `embed`, `log/slog`, `os/signal`, `prometheus/client_golang`, `golang.org/x/time/rate`, `golang.org/x/sync/errgroup`.
-- **Container Hardening:** Multi-stage `Dockerfile` (`CGO_ENABLED=0`) on `gcr.io/distroless/static-debian12:nonroot` (`UID 65532`, `< 15 MB`, `readOnlyRootFilesystem: true`, `capabilities.drop: ["ALL"]`).
+- **Container Hardening:** Multi-stage `Dockerfile` (`CGO_ENABLED=0`) on `gcr.io/distroless/static-debian12:nonroot` (base images pinned by digest, `UID 65532`, `< 15 MB`, `readOnlyRootFilesystem: true`, `capabilities.drop: ["ALL"]`).
 - **Kubernetes & Helm v3:** Multi-node local `kind` cluster (1 control-plane + 2 workers) with `metrics-server`, `HPA v2` (`autoscaling/v2`), `PodDisruptionBudget`, default-deny `NetworkPolicy`, Canary 90/10 release mode, and `ServiceMonitor`.
 - **CI/CD:** `Makefile` automation + GitHub Actions running `golangci-lint`, `go test -race -cover ./...`, `helm lint`, and an ephemeral `kind` cluster smoke test.
 

@@ -57,7 +57,7 @@ O `blitz-k8s` é composto por dois binários em Go e uma topologia Kubernetes/He
 ## Stack Tecnológica e Padrões Cloud-Native
 
 - **Go 1.27:** `net/http` (roteamento nativo), `math/rand/v2`, `embed`, `log/slog`, `os/signal`, `prometheus/client_golang`, `golang.org/x/time/rate`, `golang.org/x/sync/errgroup`.
-- **Hardening de Container:** `Dockerfile` multi-stage (`CGO_ENABLED=0`) sobre `gcr.io/distroless/static-debian12:nonroot` (`UID 65532`, `< 15 MB`, `readOnlyRootFilesystem: true`, `capabilities.drop: ["ALL"]`).
+- **Hardening de Container:** `Dockerfile` multi-stage (`CGO_ENABLED=0`) sobre `gcr.io/distroless/static-debian12:nonroot` (imagens base fixadas por digest, `UID 65532`, `< 15 MB`, `readOnlyRootFilesystem: true`, `capabilities.drop: ["ALL"]`).
 - **Kubernetes & Helm v3:** Cluster local `kind` multi-node (1 control-plane + 2 workers) com `metrics-server`, `HPA v2` (`autoscaling/v2`), `PodDisruptionBudget`, `NetworkPolicy` default-deny, modo Canary 90/10 e `ServiceMonitor`.
 - **CI/CD:** `Makefile` completo + GitHub Actions executando `golangci-lint`, `go test -race -cover ./...`, `helm lint` e smoke test em cluster `kind` efêmero.
 

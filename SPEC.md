@@ -244,6 +244,7 @@ On `SIGTERM` or `SIGINT`:
 - **Builder stage:** `golang:${GO_VERSION}-alpine` (default `GO_VERSION=1.27`), `CGO_ENABLED=0 GOOS=linux`, compiled with `-trimpath -ldflags="-s -w"`.
   - `GO_VERSION` must satisfy the `go` directive in `go.mod`: official Go images set `GOTOOLCHAIN=local`, and the pinned dependencies (`prometheus/client_golang` v1.25, `golang.org/x/*`) require Go >= 1.26, so a `golang:1.23-alpine` builder cannot compile the module.
 - **Runtime stage:** `gcr.io/distroless/static-debian12:nonroot`.
+- **Pinned bases:** both base images are pinned by multi-arch index digest (`GOLANG_DIGEST`, `DISTROLESS_DIGEST` build args), so a rebuilt upstream tag cannot change the build or the size gate in an unrelated change. Bumping `GO_VERSION` means updating `GOLANG_DIGEST` in the same change (`docker buildx imagetools inspect golang:<version>-alpine`).
 - Runs as non-root user (`UID 65532`), read-only filesystem compatible, exposes port `8080`.
 - Target final image size: **< 15 MB** (15,000,000 bytes), measured as the sum of the uncompressed layer sizes (`docker history`). `docker image inspect .Size` is not used: with the containerd image store it also counts the compressed blobs kept on disk.
 - **Loadgen stage (`docker build --target loadgen`):** `blitz-loadgen` on the same distroless base, `UID 65532`, entrypoint `/blitz-loadgen`. It is declared before the engine stage, so a plain `docker build` still produces the engine image.
