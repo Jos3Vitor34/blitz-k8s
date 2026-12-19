@@ -1,0 +1,85 @@
+# CI for blitz-k8s (SPEC.md section 9). Every job runs the same make targets
+# used locally, so the Makefile is exercised on every pull request.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  HELM_VERSION: v3.22.2
+  KIND_VERSION: v0.33.0
+  GOLANGCI_LINT_VERSION: v2.15.0
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: ${{ env.GOLANGCI_LINT_VERSION }}
+      - run: make fmt-check vet
+
+  test:
+    name: Race tests & benchmarks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make test bench
+
+  helm:
+    name: Helm chart
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - run: make helm-lint helm-test helm-validate
+
+  e2e:
+    name: Image & Kind smoke test
+    needs: [lint, test, helm]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      TAG: ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: Install kind
+        run: go install "sigs.k8s.io/kind@${KIND_VERSION}"
+      - name: Build images and check the size budget
+        run: make docker-build docker-size
+      - name: Create cluster, deploy and smoke-test
+        run: make kind-up kind-load deploy smoke
+      - name: Dump cluster state
+        if: failure()
+        run: |
+          kubectl --context kind-blitz get all,events -A || true
+          kubectl --context kind-blitz -n blitz describe pods || true
+          kubectl --context kind-blitz -n blitz logs -l app=blitz-engine --tail=100 --prefix || true

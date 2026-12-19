@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -192,6 +193,7 @@ func TestParseFlags(t *testing.T) {
 		want := Config{
 			URL: "https://blitz.example/api/v1/simulate", RPS: 120, Duration: 2 * time.Minute,
 			Concurrency: 32, Simulations: 5000, UpsetFactor: 0.4, ChaosMS: 250, Timeout: 3 * time.Second,
+			KeepAlive: true,
 		}
 		if cfg != want {
 			t.Fatalf("cfg = %+v, want %+v", cfg, want)
@@ -220,4 +222,82 @@ func TestParseFlags(t *testing.T) {
 			t.Fatal("expected error for positional argument")
 		}
 	})
+}
+
+func TestParseFlagsKeepAlive(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := parseFlags(nil, io.Discard)
+	if err != nil {
+		t.Fatalf("parseFlags(): %v", err)
+	}
+	if !cfg.KeepAlive {
+		t.Fatal("keep-alive must default to on")
+	}
+
+	cfg, err = parseFlags([]string{"--keepalive=false"}, io.Discard)
+	if err != nil {
+		t.Fatalf("parseFlags(--keepalive=false): %v", err)
+	}
+	if cfg.KeepAlive {
+		t.Fatal("--keepalive=false must disable keep-alive")
+	}
+}
+
+// countingServer counts the TCP connections a test server accepts.
+func countingServer(t *testing.T) (*httptest.Server, *atomic.Int64) {
+	t.Helper()
+	var conns atomic.Int64
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-App-Version", "v1-stable")
+		w.WriteHeader(http.StatusOK)
+	}))
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			conns.Add(1)
+		}
+	}
+	srv.Start()
+	t.Cleanup(srv.Close)
+	return srv, &conns
+}
+
+func TestRunWithoutKeepAliveOpensConnectionPerRequest(t *testing.T) {
+	t.Parallel()
+
+	srv, conns := countingServer(t)
+	cfg := testConfig(srv.URL)
+	cfg.RPS = 200
+	cfg.Duration = 250 * time.Millisecond
+	cfg.Concurrency = 2
+	cfg.KeepAlive = false
+
+	report, err := Run(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("Run(): %v", err)
+	}
+	if report.Total < 10 {
+		t.Fatalf("too few requests to judge connection reuse: %d", report.Total)
+	}
+	if got := conns.Load(); got != int64(report.Total) {
+		t.Fatalf("opened %d connections for %d requests, want one per request", got, report.Total)
+	}
+}
+
+func TestRunWithKeepAliveReusesConnections(t *testing.T) {
+	t.Parallel()
+
+	srv, conns := countingServer(t)
+	cfg := testConfig(srv.URL)
+	cfg.RPS = 200
+	cfg.Duration = 250 * time.Millisecond
+	cfg.Concurrency = 2
+
+	report, err := Run(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("Run(): %v", err)
+	}
+	if got := conns.Load(); got > int64(cfg.Concurrency) {
+		t.Fatalf("opened %d connections for %d requests with keep-alive, want at most %d", got, report.Total, cfg.Concurrency)
+	}
 }

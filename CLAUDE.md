@@ -83,53 +83,25 @@ This document defines the strict architectural, coding, testing, and operational
 
 ## 6. Verification Checklist Before Finishing Any Task
 
-Run these checks locally before committing or marking a sprint complete:
+Run these checks locally before committing or marking a sprint complete. The `Makefile` wraps them (run `make help`); CI runs the same targets.
 
 ```bash
-# Unit tests with race detector and coverage
-go test -race -cover ./...
-
-# Hot-path allocation verification
-go test -bench=. -benchmem ./internal/simulator/...
-
-# Static analysis & formatting
-gofmt -s -w .
-go vet ./...
-golangci-lint run ./...
-
-# Helm chart validation (default HPA + Canary profiles)
-helm lint deploy/helm/blitz-engine
-helm template blitz-engine deploy/helm/blitz-engine > /dev/null
-helm template blitz-engine deploy/helm/blitz-engine --set canary.enabled=true --set autoscaling.enabled=false > /dev/null
-sh hack/test-helm.sh   # render tests for every SPEC.md 8.2 value
+make check           # fmt-check, vet, golangci-lint, race tests, helm-lint, helm-test
+make bench           # fails unless BenchmarkSimulateSingleIteration reports 0 allocs/op
+make helm-validate   # kubeconform on the default, canary and ServiceMonitor profiles
+make docker-build docker-size   # engine + loadgen images; engine must stay < 15 MB
+make e2e             # Kind cluster -> deploy -> in-cluster smoke test
 ```
 
-**Helm on Windows:** the dev machine has no `helm` or `kubeconform`. Run them from Docker in Git Bash (keep `alpine/helm` on Helm 3):
+For changes to the chart, scaling behavior or the load generator, also run the live checks on Kind: `make verify-hpa` and `make verify-canary` (acceptance criteria 6 and 7).
 
-```bash
-# Render tests (includes helm lint --strict for both profiles)
-MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/src:ro" -w /src \
-  --entrypoint sh alpine/helm:3.22.2 hack/test-helm.sh
+**Tools on the Windows dev machine:** `make` (ezwinports), `kind` v0.33.0 and `helm` v3.22.2 are installed; run `make` from Git Bash (recipes use `sh`, and the Makefile exports `MSYS_NO_PATHCONV=1`). Install `helm` from the official release archive, not with `go install`: a `go install` build lacks the release ldflags, assumes Kubernetes v1.20, and rejects the chart's `kubeVersion: >=1.23.0-0`.
 
-# Schema validation; repeat with --set canary.enabled=true --set autoscaling.enabled=false
-# and with --set serviceMonitor.enabled=true
-MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/src:ro" -w /src alpine/helm:3.22.2 \
-  template blitz-engine deploy/helm/blitz-engine \
-  | MSYS_NO_PATHCONV=1 docker run --rm -i ghcr.io/yannh/kubeconform:latest -strict -summary \
-    -schema-location default \
-    -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' -
-```
+**Race detector on Windows:** `-race` requires cgo and a C compiler, and the Windows dev machine has no `gcc`. `make check` therefore runs `test-docker` on Windows (`go test -race -cover ./...` inside `golang:$(GO_VERSION)`) and `test` everywhere else. Keep `GO_VERSION` in sync with the Dockerfile. Never skip the race check: run it in Docker or rely on CI (Linux).
 
-With `core.autocrlf=true` the templates check out with CRLF; `hack/test-helm.sh` strips it, and `.gitattributes` keeps `*.sh` on LF so scripts run in Linux containers.
+**Line endings:** `core.autocrlf=true` checks files out with CRLF. `.gitattributes` keeps `*.sh`, `*.go` and `Makefile` on LF (scripts run in Linux containers, `gofmt` treats CRLF as unformatted); `hack/test-helm.sh` strips CRLF from rendered templates.
 
-**Race detector on Windows:** `-race` requires cgo and a C compiler. The Windows dev machine has no `gcc`, so `go test -race` fails there with `-race requires cgo`. Run it in a Linux container instead (the Debian-based `golang` image ships `gcc`; Alpine does not). From Git Bash:
-
-```bash
-MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/src:ro" -w /src \
-  -e GOFLAGS=-buildvcs=false golang:1.27 go test -race -cover ./...
-```
-
-`MSYS_NO_PATHCONV=1` stops Git Bash from rewriting `/src`, `pwd -W` gives Docker a Windows path, and `-buildvcs=false` skips VCS stamping (`.git` is not needed in the read-only mount). Keep the image tag in sync with the Dockerfile's `GO_VERSION`. Never skip the race check because of this: run it in Docker or rely on CI (Linux).
+**Kube context:** cluster targets always pass `--context kind-$(CLUSTER)`; never rely on the current kubectl context, since other contexts on this machine may point at real clusters.
 
 ---
 

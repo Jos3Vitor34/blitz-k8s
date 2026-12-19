@@ -253,3 +253,22 @@ func TestReportPrint(t *testing.T) {
 		}
 	}
 }
+
+func TestReportShowsKeepAlive(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		keepAlive bool
+		want      string
+	}{{true, "Keep-alive  on"}, {false, "Keep-alive  off"}} {
+		cfg := defaultConfig()
+		cfg.KeepAlive = tc.keepAlive
+		var buf bytes.Buffer
+		if err := buildReport(cfg, time.Second, newCollector(0)).Print(&buf); err != nil {
+			t.Fatalf("Print(): %v", err)
+		}
+		if got := strings.Join(strings.Fields(buf.String()), "  "); !strings.Contains(got, tc.want) {
+			t.Errorf("report missing %q:\n%s", tc.want, buf.String())
+		}
+	}
+}

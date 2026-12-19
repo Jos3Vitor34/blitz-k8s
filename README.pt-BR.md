@@ -57,7 +57,7 @@ O `blitz-k8s` é composto por dois binários em Go e uma topologia Kubernetes/He
 ## Stack Tecnológica e Padrões Cloud-Native
 
 - **Go 1.27:** `net/http` (roteamento nativo), `math/rand/v2`, `embed`, `log/slog`, `os/signal`, `prometheus/client_golang`, `golang.org/x/time/rate`, `golang.org/x/sync/errgroup`.
-- **Hardening de Container:** `Dockerfile` multi-stage (`CGO_ENABLED=0`) sobre `gcr.io/distroless/static-debian12:nonroot` (`UID 65532`, `< 15 MB`, `readOnlyRootFilesystem: true`, `capabilities.drop: ["ALL"]`).
+- **Hardening de Container:** `Dockerfile` multi-stage (`CGO_ENABLED=0`) sobre `gcr.io/distroless/static-debian12:nonroot` (imagens base fixadas por digest, `UID 65532`, `< 15 MB`, `readOnlyRootFilesystem: true`, `capabilities.drop: ["ALL"]`).
 - **Kubernetes & Helm v3:** Cluster local `kind` multi-node (1 control-plane + 2 workers) com `metrics-server`, `HPA v2` (`autoscaling/v2`), `PodDisruptionBudget`, `NetworkPolicy` default-deny, modo Canary 90/10 e `ServiceMonitor`.
 - **CI/CD:** `Makefile` completo + GitHub Actions executando `golangci-lint`, `go test -race -cover ./...`, `helm lint` e smoke test em cluster `kind` efêmero.
 
@@ -86,16 +86,16 @@ go run ./cmd/server
 go run ./cmd/loadgen \
   --url http://localhost:8080/api/v1/simulate \
   --rps 50 --duration 30s --concurrency 16 \
-  --simulations 10000 --upset-factor 0.15 --chaos-ms 0 --timeout 10s
+  --simulations 10000 --upset-factor 0.15 --chaos-ms 0 --timeout 10s --keepalive=true
 
-# Construir e rodar a imagem Distroless endurecida (~15 MB, UID 65532)
+# Construir e rodar a imagem Distroless endurecida (14,9 MB, UID 65532)
 docker build -t blitz-engine:dev .
 docker run --rm --read-only -p 8080:8080 -e APP_VERSION=v2-canary blitz-engine:dev
 ```
 
-O `blitz-loadgen` imprime um relatório consolidado: total de requisições, RPS efetivo, taxas de sucesso/erro (`4xx`/`5xx`/transporte), latências `min`/`p50`/`p95`/`p99`/`max` e a divisão de tráfego por `X-App-Version`. Ele termina com código `1` se nenhuma requisição tiver sucesso, podendo servir como gate em smoke tests de CI.
+O `blitz-loadgen` imprime um relatório consolidado: total de requisições, RPS efetivo, taxas de sucesso/erro (`4xx`/`5xx`/transporte), latências `min`/`p50`/`p95`/`p99`/`max` e a divisão de tráfego por `X-App-Version`. Ele termina com código `1` se nenhuma requisição tiver sucesso, podendo servir como gate em smoke tests de CI. O kube-proxy balanceia por conexão TCP, então meça o split do canary com `--keepalive=false` (uma conexão por requisição) de dentro do cluster.
 
-> O build requer Go 1.27 (diretiva `go` do `go.mod`; as dependências exigem Go >= 1.26). A imagem do estágio builder é escolhida com `--build-arg GO_VERSION=<versão>`.
+> O build requer Go 1.27 (diretiva `go` do `go.mod`; as dependências exigem Go >= 1.26). As duas imagens base do Dockerfile são fixadas por digest multi-arch: ao trocar `GO_VERSION`, passe também `--build-arg GOLANG_DIGEST=<sha256:...>` (via `docker buildx imagetools inspect golang:<versão>-alpine`), senão o Docker continua usando o digest fixado. Para `DISTROLESS_DIGEST`, inspecione `gcr.io/distroless/static-debian12:nonroot` (veja `SPEC.md` §7).
 
 ### Helm Chart
 
@@ -112,10 +112,37 @@ helm install blitz-engine deploy/helm/blitz-engine --set canary.enabled=true --s
 Os dois perfis aplicam o security context non-root/somente leitura, requests de `100m/64Mi` e limits de `500m/128Mi`, um `PodDisruptionBudget` (`minAvailable: 1`) e uma `NetworkPolicy` default-deny (ingress apenas em TCP `8080`). `--set serviceMonitor.enabled=true` adiciona um `ServiceMonitor` do Prometheus Operator; `--set canary.imageTag=<tag>` publica outro build no canary.
 
 ```bash
-# Testes de renderização e validação de schema (helm / kubeconform no PATH)
-sh hack/test-helm.sh
-helm template blitz-engine deploy/helm/blitz-engine | kubeconform -strict -summary -
+make helm-lint helm-test helm-validate   # lint, testes de renderização, validação de schema com kubeconform
 ```
+
+---
+
+## Cluster Kind, Makefile e Verificações ao Vivo
+
+Pré-requisitos: Docker, `kind` v0.33.0, `helm` v3.22.2, `kubectl`, GNU `make` e Go 1.27. No Windows, rode o `make` pelo Git Bash. `make help` lista todos os targets.
+
+```bash
+make check                       # gofmt, vet, golangci-lint, testes com race, lint + testes do Helm
+make e2e                         # build das imagens -> cluster Kind (1 control-plane + 2 workers, metrics-server)
+                                 # -> carga das imagens -> deploy Helm (modo HPA) -> smoke test dentro do cluster
+make verify-hpa                  # ao vivo: a carga faz o HPA passar de 1 réplica e depois voltar para 1
+make verify-canary               # ao vivo: modo Canary 90/10, mede o split por X-App-Version
+make load LOAD_ARGS="--rps 40 --duration 2m --simulations 20000"   # carga avulsa dentro do cluster
+make kind-down                   # apaga o cluster
+```
+
+Todo target de cluster usa explicitamente o contexto `kind-blitz`, nunca o contexto atual do kubectl. O smoke test e a carga rodam em pods dentro do cluster: passam pelo Service e pela NetworkPolicy como tráfego real, e o `kube-proxy` distribui as requisições entre todos os pods (um `port-forward` fixaria um único pod).
+
+**Medido no Kind (kindest/node v1.37.0, 2026-12-18):**
+
+| Verificação | Resultado |
+| :--- | :--- |
+| Tamanho da imagem | `blitz-engine` 14,94 MB (camadas descomprimidas), limite de 15 MB |
+| Scale-out do HPA | 40 rps × 20.000 simulações: CPU de 349–500% do request; desired 3 após ~30s, 3 pods em ~47s (a verificação passa e para a carga); o desired já tinha chegado a 5 (máximo), então 5 pods vieram em ~57s |
+| Scale-down do HPA | carga parada → CPU volta a 1% em ~40s → janela de estabilização de 60s → 1 pod ~104s após o fim da carga |
+| Canary 90/10 | 3.015 requisições a 50 rps com `--keepalive=false`: 90,22% `v1-stable` / 9,78% `v2-canary`, 0 erros, p50 1,8 ms |
+
+O CI (`.github/workflows/ci.yaml`) roda lint, testes com race + o gate de zero alocações no benchmark, as verificações do Helm, e então constrói `blitz-engine:ci`, aplica o limite de 15 MB e faz o smoke test em um cluster Kind novo. As verificações ao vivo de HPA e canary ficam locais: levam minutos e precisam de uma máquina ociosa para medir o escalonamento por CPU.
 
 ---
 
@@ -129,4 +156,4 @@ helm template blitz-engine deploy/helm/blitz-engine | kubeconform -strict -summa
 
 ## Status
 
-> Concluído: motor de simulação em Go, servidor HTTP com graceful shutdown, telemetria Prometheus, `blitz-loadgen`, imagem Docker Distroless e Helm Chart (perfis HPA v2 e Canary 90/10). Em andamento: cluster Kind, Makefile e pipeline de CI.
+> Concluído: motor de simulação em Go, servidor HTTP com graceful shutdown, telemetria Prometheus, `blitz-loadgen`, imagem Docker Distroless, Helm Chart (perfis HPA v2 e Canary 90/10), cluster Kind com verificações ao vivo de HPA e canary, `Makefile` e pipeline de CI no GitHub Actions.
