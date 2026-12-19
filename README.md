@@ -2,6 +2,9 @@
 
 **English** | [Português (Brasil)](./README.pt-BR.md)
 
+[![CI](https://github.com/Jos3Vitor34/blitz-k8s/actions/workflows/ci.yaml/badge.svg?branch=main)](https://github.com/Jos3Vitor34/blitz-k8s/actions/workflows/ci.yaml)
+[![Release](https://img.shields.io/github/v/release/Jos3Vitor34/blitz-k8s)](https://github.com/Jos3Vitor34/blitz-k8s/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 [![Go Version](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go)](https://go.dev/)
 [![Kubernetes](https://img.shields.io/badge/Kubernetes-Kind%20%2F%20Helm%20v3-326CE5?logo=kubernetes)](https://kubernetes.io/)
 [![Prometheus](https://img.shields.io/badge/Observability-Prometheus-E6522C?logo=prometheus)](https://prometheus.io/)
@@ -59,7 +62,7 @@
 - **Go 1.27:** `net/http` (stdlib routing), `math/rand/v2`, `embed`, `log/slog`, `os/signal`, `prometheus/client_golang`, `golang.org/x/time/rate`, `golang.org/x/sync/errgroup`.
 - **Container Hardening:** Multi-stage `Dockerfile` (`CGO_ENABLED=0`) on `gcr.io/distroless/static-debian12:nonroot` (base images pinned by digest, `UID 65532`, `< 15 MB`, `readOnlyRootFilesystem: true`, `capabilities.drop: ["ALL"]`).
 - **Kubernetes & Helm v3:** Multi-node local `kind` cluster (1 control-plane + 2 workers) with `metrics-server`, `HPA v2` (`autoscaling/v2`), `PodDisruptionBudget`, default-deny `NetworkPolicy`, Canary 90/10 release mode, and `ServiceMonitor`.
-- **CI/CD:** `Makefile` automation + GitHub Actions running `golangci-lint`, `go test -race -cover ./...`, `helm lint`, and an ephemeral `kind` cluster smoke test.
+- **CI/CD:** `Makefile` automation + GitHub Actions running `golangci-lint`, `go test -race -cover ./...`, `helm lint`, and an ephemeral `kind` cluster smoke test; version tags publish multi-arch images to GHCR and a GitHub Release.
 
 ---
 
@@ -77,6 +80,65 @@ Every response propagates `X-App-Version` (`v1-stable` or `v2-canary`).
 ---
 
 ## Quick Start
+
+### Run the published image
+
+Each release publishes multi-arch images (`linux/amd64`, `linux/arm64`) to GHCR, so no clone or Go toolchain is needed:
+
+```bash
+docker run --rm --read-only -p 8080:8080 ghcr.io/jos3vitor34/blitz-engine:1.0.0
+
+curl -si -X POST localhost:8080/api/v1/simulate \
+  -H 'Content-Type: application/json' \
+  -d '{"simulations":20000,"upset_factor":0.15,"seed":42}'
+```
+
+Response (`results` lists all 32 teams, sorted by Super Bowl odds; the first two are shown):
+
+```text
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+X-App-Version: v1-stable
+X-Content-Type-Options: nosniff
+```
+
+```json
+{
+  "app_version": "v1-stable",
+  "simulations": 20000,
+  "upset_factor": 0.15,
+  "duration_ms": 3.71,
+  "workers": 24,
+  "results": [
+    {
+      "team_id": "KC",
+      "name": "Kansas City Chiefs",
+      "conference": "AFC",
+      "division": "West",
+      "elo": 1690,
+      "playoff_pct": 89.68,
+      "division_win_pct": 66.91,
+      "conference_win_pct": 24.11,
+      "super_bowl_win_pct": 13.83
+    },
+    {
+      "team_id": "PHI",
+      "name": "Philadelphia Eagles",
+      "conference": "NFC",
+      "division": "East",
+      "elo": 1685,
+      "playoff_pct": 86.39,
+      "division_win_pct": 64.89,
+      "conference_win_pct": 23.31,
+      "super_bowl_win_pct": 12.79
+    }
+  ]
+}
+```
+
+`GET /readyz` answers `{"status":"ready","version":"v1-stable"}` and `GET /metrics` exposes the `blitz_*` series. The load generator image is `ghcr.io/jos3vitor34/blitz-loadgen:1.0.0`.
+
+### Run from source
 
 ```bash
 # Run the API locally
@@ -107,6 +169,10 @@ helm install blitz-engine deploy/helm/blitz-engine
 
 # Canary 90/10 mode: 9 x v1-stable + 1 x v2-canary behind one Service (HPA off)
 helm install blitz-engine deploy/helm/blitz-engine --set canary.enabled=true --set autoscaling.enabled=false
+
+# Any cluster, pulling the published image instead of a locally loaded one
+helm install blitz-engine deploy/helm/blitz-engine \
+  --set image.repository=ghcr.io/jos3vitor34/blitz-engine --set image.tag=1.0.0
 ```
 
 Both profiles enforce the non-root/read-only security context, `100m/64Mi` requests and `500m/128Mi` limits, a `PodDisruptionBudget` (`minAvailable: 1`), and a default-deny `NetworkPolicy` (ingress on TCP `8080` only). `--set serviceMonitor.enabled=true` adds a Prometheus Operator `ServiceMonitor`; `--set canary.imageTag=<tag>` rolls a different build to the canary.
@@ -114,6 +180,29 @@ Both profiles enforce the non-root/read-only security context, `100m/64Mi` reque
 ```bash
 make helm-lint helm-test helm-validate   # lint, render tests, kubeconform schema validation
 ```
+
+---
+
+## Performance & Test Coverage
+
+Measured with `go test -bench=. -benchmem ./internal/simulator/` (Go 1.27.4, Intel Core Ultra 9 275HX, 24 threads) and `go test -cover ./...`:
+
+| Benchmark | Time | Memory |
+| :--- | :--- | :--- |
+| `BenchmarkSimulateSingleIteration` (one regular season + playoffs) | ~0.9–1.1 µs/op | 0 B/op, **0 allocs/op** |
+| `BenchmarkRun10000` (10,000 seasons across 24 workers) | ~0.9–1.2 ms/op | 32 KB/op, 80 allocs/op (per-run worker setup, none per iteration) |
+
+`make bench`, which also runs in CI, fails unless the single-iteration benchmark reports `0 allocs/op`.
+
+| Package | Coverage | What the tests cover |
+| :--- | :--- | :--- |
+| `internal/telemetry` | 100.0% | Isolated registry, metric names and labels |
+| `internal/simulator` | 90.4% | Probability invariants (all 32 teams, odds sum to 100%), seeded determinism, validation, cancellation, concurrent safety |
+| `internal/httpapi` | 86.3% | Request validation, JSON contract, `X-App-Version`, probes, metrics |
+| `cmd/loadgen` | 81.3% | Percentiles, `X-App-Version` split, error classification, cancellation, flags, keep-alive modes |
+| `cmd/server` | 54.2% | Graceful shutdown over a real listener: readiness flips at once, new connections still served during the drain delay, in-flight request completes, shutdown timeout returns an error (`main`/`run` only wire the process) |
+
+Every package also passes `go test -race` (in CI, and through `make test-docker` on hosts without cgo).
 
 ---
 
@@ -133,16 +222,100 @@ make kind-down                   # delete the cluster
 
 Every cluster target names the `kind-blitz` context explicitly, so the current kubectl context is never used. The smoke test and the load run from pods inside the cluster: they go through the Service and the NetworkPolicy like real traffic, and `kube-proxy` balances them across all pods (a `port-forward` would pin one pod).
 
-**Measured on Kind (kindest/node v1.37.0, 2026-12-18):**
+**Measured on Kind (kindest/node v1.37.0, 2026-12-19):**
 
 | Check | Result |
 | :--- | :--- |
 | Image size | `blitz-engine` 14.94 MB (uncompressed layers), budget 15 MB |
-| HPA scale-out | 40 rps × 20,000 simulations: CPU 349–500% of requests; desired 3 after ~30s, 3 pods at ~47s (check passes and stops the load); desired had already reached 5 (max), so 5 pods followed at ~57s |
-| HPA scale-down | load stopped → CPU back to 1% in ~40s → 60s stabilization window → 1 pod ~104s after the load stopped |
-| Canary 90/10 | 3,015 requests at 50 rps with `--keepalive=false`: 90.22% `v1-stable` / 9.78% `v2-canary`, 0 errors, p50 1.8 ms |
+| HPA scale-out | 40 rps × 20,000 simulations: CPU 471–500% of requests; desired 3 after ~32s, 3 pods at ~48s (check passes and stops the load); desired had already reached 5 (max), so 5 pods followed at ~59s |
+| HPA scale-down | load stopped → CPU back to 1% in ~42s → 60s stabilization window → 1 pod ~105s after the load stopped |
+| Canary 90/10 | 3,015 requests at 50 rps with `--keepalive=false`: 90.05% `v1-stable` / 9.95% `v2-canary`, 0 errors, p50 1.73 ms |
+
+<details>
+<summary>Raw output: <code>make verify-hpa</code> (2026-12-19)</summary>
+
+```text
+$ make verify-hpa
+waiting for a 1-replica baseline
+t=   0s  replicas=1  desired=0  cpu=?%
+load started: pod blitz-loadgen-hpa-1797687713-1961, 40 rps x 20000 simulations
+t=   0s  replicas=1  desired=0  cpu=?%
+t=   5s  replicas=1  desired=0  cpu=?%
+t=  11s  replicas=1  desired=0  cpu=?%
+t=  16s  replicas=1  desired=1  cpu=1%
+t=  21s  replicas=1  desired=1  cpu=1%
+t=  26s  replicas=1  desired=1  cpu=1%
+t=  32s  replicas=1  desired=3  cpu=471%
+t=  37s  replicas=1  desired=3  cpu=471%
+t=  42s  replicas=1  desired=3  cpu=471%
+t=  48s  replicas=3  desired=5  cpu=500%
+PASS scale-out: replicas above 1
+load stopped; waiting for scale-down (stabilization window 60s)
+t=  48s  replicas=3  desired=5  cpu=500%
+t=  54s  replicas=3  desired=5  cpu=500%
+t=  59s  replicas=5  desired=5  cpu=250%
+t=  64s  replicas=5  desired=5  cpu=250%
+t=  69s  replicas=5  desired=5  cpu=250%
+t=  75s  replicas=5  desired=5  cpu=70%
+t=  80s  replicas=5  desired=5  cpu=70%
+t=  85s  replicas=5  desired=5  cpu=70%
+t=  90s  replicas=5  desired=5  cpu=1%
+t=  96s  replicas=5  desired=5  cpu=1%
+t= 101s  replicas=5  desired=5  cpu=1%
+t= 106s  replicas=5  desired=5  cpu=1%
+t= 111s  replicas=5  desired=5  cpu=1%
+t= 116s  replicas=5  desired=5  cpu=1%
+t= 122s  replicas=5  desired=5  cpu=1%
+t= 127s  replicas=5  desired=5  cpu=1%
+t= 133s  replicas=5  desired=5  cpu=1%
+t= 138s  replicas=5  desired=1  cpu=1%
+t= 143s  replicas=5  desired=1  cpu=1%
+t= 148s  replicas=5  desired=1  cpu=1%
+t= 153s  replicas=1  desired=1  cpu=1%
+PASS scale-down: back to 1 replica
+VERIFY-HPA OK
+```
+
+</details>
+
+<details>
+<summary>Raw output: <code>make verify-canary</code> (2026-12-19)</summary>
+
+```text
+$ make verify-canary
+endpoints ready: 10/10
+
+blitz-loadgen report
+====================
+Target         POST http://blitz-engine/api/v1/simulate
+Payload        simulations=1000 upset_factor=0.15 chaos_ms=0
+Concurrency    16 workers
+Keep-alive     off
+Duration       59.98s (planned 1m0s)
+Requests       3015
+Achieved RPS   50.26 (target 50.00)
+Success (2xx)  3015 (100.00%)
+Errors         0 (0.00%)  [4xx=0 5xx=0 transport=0 other=0]
+
+Latency (ms)
+  min   p50   p95   p99   max   mean
+  1.15  1.73  2.54  2.99  4.77  1.86
+
+Status codes
+  200  3015
+
+Traffic split by X-App-Version
+  v1-stable  2715   90.05%  ####################################
+  v2-canary  300     9.95%  ####
+PASS canary share 9.95% within [6%, 14%]
+VERIFY-CANARY OK
+```
+
+</details>
 
 CI (`.github/workflows/ci.yaml`) runs lint, race tests + the zero-allocation benchmark gate, the Helm checks, then builds `blitz-engine:ci`, enforces the 15 MB budget, and smoke-tests a fresh Kind cluster. The live HPA and canary checks stay local: they take minutes and need a quiet host to measure CPU-driven scaling.
+
+Pushing a `v*.*.*` tag runs `.github/workflows/release.yaml`: it builds both images for `linux/amd64` and `linux/arm64`, pushes them to GHCR (`<version>`, `<major>.<minor>` and `latest` tags, with an SBOM attestation), and creates the GitHub Release from the matching [`CHANGELOG.md`](./CHANGELOG.md) section.
 
 ---
 
@@ -151,9 +324,16 @@ CI (`.github/workflows/ci.yaml`) runs lint, race tests + the zero-allocation ben
 - [`SPEC.md`](./SPEC.md) — Complete technical specification (API contracts, JSON schemas, Prometheus metrics, Kubernetes/Helm specs, and acceptance criteria).
 - [`CLAUDE.md`](./CLAUDE.md) — Architecture and engineering rules for consistent implementation.
 - [`data/teams.json`](./data/teams.json) — Embedded 32-team NFL Elo dataset.
+- [`CHANGELOG.md`](./CHANGELOG.md) — Release notes.
 
 ---
 
 ## Status
 
-> Done: Go simulation engine, HTTP server with graceful shutdown, Prometheus telemetry, `blitz-loadgen`, the Distroless Docker image, the Helm chart (HPA v2 and Canary 90/10 profiles), the Kind cluster with live HPA and canary checks, the `Makefile`, and the GitHub Actions CI pipeline.
+> Done: Go simulation engine, HTTP server with graceful shutdown, Prometheus telemetry, `blitz-loadgen`, the Distroless Docker image, the Helm chart (HPA v2 and Canary 90/10 profiles), the Kind cluster with live HPA and canary checks, the `Makefile`, the GitHub Actions CI pipeline, and tagged releases with multi-arch images on GHCR.
+
+---
+
+## License
+
+[MIT](./LICENSE)

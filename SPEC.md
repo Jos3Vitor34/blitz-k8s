@@ -15,7 +15,8 @@
 blitz-k8s/
 ├── .github/
 │   └── workflows/
-│       └── ci.yaml                     # Lint, race tests, Helm checks, image size gate, Kind smoke test
+│       ├── ci.yaml                     # Lint, race tests, Helm checks, image size gate, Kind smoke test
+│       └── release.yaml                # On a v* tag: multi-arch images to GHCR + GitHub Release
 ├── cmd/
 │   ├── server/                         # blitz-engine HTTP API entrypoint
 │   └── loadgen/                        # blitz-loadgen concurrent CLI entrypoint
@@ -40,8 +41,10 @@ blitz-k8s/
 │   ├── httpapi/                        # HTTP handlers, middleware, request validation, JSON contracts
 │   ├── simulator/                      # Concurrent Monte Carlo worker pool & Elo simulation engine
 │   └── telemetry/                      # Isolated Prometheus registry, collectors, and metric definitions
+├── CHANGELOG.md                        # Release notes (Keep a Changelog); the release workflow reads it
 ├── CLAUDE.md                           # Architecture & engineering rules for AI-assisted implementation
 ├── Dockerfile                          # Multi-stage static Go build -> Distroless non-root (< 15 MB)
+├── LICENSE                             # MIT
 ├── Makefile                            # Build, test, benchmark, Docker, Kind, Helm, and load test automation
 ├── README.md                           # International showcase documentation (English)
 ├── README.pt-BR.md                     # Brazilian Portuguese showcase documentation (PT-BR)
@@ -190,6 +193,8 @@ On `SIGTERM` or `SIGINT`:
 4. Invoke `server.Shutdown(ctx)` with a **15-second** timeout (`shutdownTimeout = 15 * time.Second`) to let in-flight simulations complete.
 5. Exit cleanly (`0`) or log error on forced shutdown.
 
+The sequence lives in `serve(ctx, logger, srv, ln, ready, shutdownTimings)` in `cmd/server`; `run` passes the production delays, and `cmd/server/main_test.go` drives it with short delays over a real loopback listener and the real API handler. The tests require that readiness flips within 100 ms of the signal, that the server keeps accepting new connections (answering `/readyz` with `503`) during the drain delay and does not return before it, that a `chaos_ms` request in flight when `Shutdown` starts completes with `200`, and that a request outlasting the shutdown timeout makes `serve` return an error wrapping `context.DeadlineExceeded`.
+
 ---
 
 ## 5. Observability & Telemetry (`internal/telemetry`)
@@ -314,6 +319,9 @@ On `SIGTERM` or `SIGINT`:
   2. `test`: `make test bench` (`go test -race -cover ./...` plus the zero-allocation gate).
   3. `helm`: `make helm-lint helm-test helm-validate` (Helm v3.22.2).
   4. `e2e` (after 1–3): build `blitz-engine:ci` and `blitz-loadgen:ci`, verify size `< 15 MB`, spin up an ephemeral Kind cluster, load the images, deploy the chart (`--wait`), and run the smoke test. Dumps cluster state on failure.
+- **Release (`.github/workflows/release.yaml`)** on a pushed `v*.*.*` tag (whose commit has already passed CI on `main`):
+  1. `images`: for `blitz-engine` (default stage) and `blitz-loadgen` (`--target loadgen`), Buildx builds `linux/amd64` and `linux/arm64` (cross-compiled through `$BUILDPLATFORM`/`$TARGETARCH`, no QEMU) and pushes to `ghcr.io/<owner>/<image>` with tags `<major>.<minor>.<patch>`, `<major>.<minor>` and `latest` (a pre-release tag such as `v1.1.0-rc.1` gets only `1.1.0-rc.1`: never `latest` or `<major>.<minor>`), OCI labels from `docker/metadata-action`, and an SBOM attestation. Token permissions: `contents: read`, `packages: write`. Packages published this way inherit the repository's visibility, so a public repository gives anonymously pullable images.
+  2. `release` (after 1): creates the GitHub Release for the tag with the matching `## [vX.Y.Z]` section of `CHANGELOG.md` as notes (without link reference definitions), marked as a pre-release when the tag has a `-` suffix, and fails if that section is missing. Token permission: `contents: write`.
 - The live HPA and canary checks are not part of CI: they take minutes and need a quiet host to measure CPU-driven scaling.
 
 ---
