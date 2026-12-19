@@ -95,7 +95,7 @@ docker run --rm --read-only -p 8080:8080 -e APP_VERSION=v2-canary blitz-engine:d
 
 `blitz-loadgen` prints a consolidated report: total requests, achieved RPS, success/error rates (`4xx`/`5xx`/transport), latency `min`/`p50`/`p95`/`p99`/`max`, and the traffic split by `X-App-Version`. It exits with `1` if no request succeeded, so it can gate CI smoke tests. kube-proxy balances per TCP connection, so measure a canary split with `--keepalive=false` (one connection per request) from inside the cluster.
 
-> Building requires Go 1.27 (the `go` directive in `go.mod`; dependencies need Go >= 1.26). The Dockerfile builder image is selected with `--build-arg GO_VERSION=<version>`.
+> Building requires Go 1.27 (the `go` directive in `go.mod`; dependencies need Go >= 1.26). Both Dockerfile base images are pinned by multi-arch digest: when changing `GO_VERSION`, also pass `--build-arg GOLANG_DIGEST=<sha256:...>` (from `docker buildx imagetools inspect golang:<version>-alpine`), or Docker keeps using the pinned digest. For `DISTROLESS_DIGEST`, inspect `gcr.io/distroless/static-debian12:nonroot` (see `SPEC.md` §7).
 
 ### Helm Chart
 
@@ -133,7 +133,7 @@ make kind-down                   # delete the cluster
 
 Every cluster target names the `kind-blitz` context explicitly, so the current kubectl context is never used. The smoke test and the load run from pods inside the cluster: they go through the Service and the NetworkPolicy like real traffic, and `kube-proxy` balances them across all pods (a `port-forward` would pin one pod).
 
-**Measured on Kind (kindest/node v1.37.0):**
+**Measured on Kind (kindest/node v1.37.0, 2026-12-18):**
 
 | Check | Result |
 | :--- | :--- |
