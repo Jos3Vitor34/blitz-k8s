@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -75,14 +76,37 @@ func run(logger *slog.Logger, appVersion string) error {
 		MaxHeaderBytes:    64 << 10,
 	}
 
+	ln, err := net.Listen("tcp", srv.Addr)
+	if err != nil {
+		return fmt.Errorf("listen on %s: %w", srv.Addr, err)
+	}
+
 	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// Buffered so the serving goroutine never blocks, even if run has already returned.
+	logger.Info("blitz-engine listening", "port", port, "sim_workers", simWorkers)
+	return serve(sigCtx, logger, srv, ln, ready, shutdownTimings{
+		drainDelay:      drainDelay,
+		shutdownTimeout: shutdownTimeout,
+	})
+}
+
+// shutdownTimings holds the two waits of the graceful shutdown sequence.
+// Production uses drainDelay and shutdownTimeout; tests use shorter values.
+type shutdownTimings struct {
+	drainDelay      time.Duration
+	shutdownTimeout time.Duration
+}
+
+// serve runs srv on ln until ctx is done, then runs the graceful shutdown
+// sequence (CLAUDE.md section 4): flip readiness to 503, keep serving for the
+// drain delay so EndpointSlices and kube-proxy stop routing to the pod, then
+// drain in-flight requests within the shutdown timeout. It takes ownership of ln.
+func serve(ctx context.Context, logger *slog.Logger, srv *http.Server, ln net.Listener, ready *atomic.Bool, t shutdownTimings) error {
+	// Buffered so the serving goroutine never blocks, even if serve has already returned.
 	errCh := make(chan error, 1)
 	go func() {
-		logger.Info("blitz-engine listening", "port", port, "sim_workers", simWorkers)
-		errCh <- srv.ListenAndServe()
+		errCh <- srv.Serve(ln)
 	}()
 
 	select {
@@ -91,26 +115,26 @@ func run(logger *slog.Logger, appVersion string) error {
 			return nil
 		}
 		return fmt.Errorf("http server: %w", err)
-	case <-sigCtx.Done():
+	case <-ctx.Done():
 	}
 
 	// Step 1: Immediately flip readiness probe to 503 Service Unavailable.
 	ready.Store(false)
-	logger.Info("shutdown signal received; readiness set to draining", "drain_delay", drainDelay.String())
+	logger.Info("shutdown signal received; readiness set to draining", "drain_delay", t.drainDelay.String())
 
 	// Step 2: Allow Kubernetes EndpointSlices and kube-proxy to remove this pod from routing.
-	time.Sleep(drainDelay)
+	time.Sleep(t.drainDelay)
 
 	// Step 3: Gracefully drain in-flight HTTP requests.
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), t.shutdownTimeout)
 	defer cancel()
 
-	logger.Info("draining in-flight requests", "timeout", shutdownTimeout.String())
+	logger.Info("draining in-flight requests", "timeout", t.shutdownTimeout.String())
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		return fmt.Errorf("graceful shutdown: %w", err)
 	}
 
-	// ListenAndServe returns http.ErrServerClosed once Shutdown begins; reap the goroutine.
+	// Serve returns http.ErrServerClosed once Shutdown begins; reap the goroutine.
 	if err := <-errCh; err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("http server: %w", err)
 	}
