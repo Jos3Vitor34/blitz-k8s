@@ -15,7 +15,7 @@ SCRIPT=SMOKE
 
 SMOKE_TIMEOUT=${SMOKE_TIMEOUT:-120}
 CURL_IMAGE=${CURL_IMAGE:-curlimages/curl:8.24.0}
-POD="blitz-smoke-$(date +%s)"
+POD=$(unique_name blitz-smoke)
 
 trap 'delete_pod "$POD"' EXIT
 trap 'exit 130' INT TERM
@@ -25,7 +25,7 @@ trap 'exit 130' INT TERM
 CHECKS=$(
 	cat <<'SCRIPT'
 set -u
-base="http://$RELEASE"
+base="http://$FULLNAME"
 tmp=$(mktemp -d)
 
 fail() {
@@ -70,15 +70,17 @@ expect 200 "GET /metrics" "blitz_http_requests_total"
 SCRIPT
 )
 
-kctl get service "$RELEASE" >/dev/null || fail "service $NAMESPACE/$RELEASE not found in context $KUBE_CONTEXT"
+resolve_release
 
 # `helm --wait` returns once the new pods are ready, but pods removed by the
 # upgrade (e.g. canary -> HPA mode) keep serving for their 3s readiness drain
 # and answer /readyz with 503. Check a settled release, not a rollout.
 waited=0
 while :; do
-	terminating=$(kctl get pods -l "app.kubernetes.io/instance=$RELEASE" \
-		-o jsonpath='{range .items[*]}{.metadata.deletionTimestamp}{"\n"}{end}' | grep -c . || true)
+	stamps=$(kctl get pods -l "app.kubernetes.io/instance=$RELEASE" \
+		-o jsonpath='{range .items[*]}{.metadata.deletionTimestamp}{"\n"}{end}') ||
+		fail "cannot list the pods of release $RELEASE"
+	terminating=$(printf '%s\n' "$stamps" | grep -c . || true)
 	[ "$terminating" -eq 0 ] && break
 	[ "$waited" -gt 0 ] || echo "waiting for $terminating terminating pod(s) of $RELEASE"
 	[ "$waited" -lt "$SMOKE_TIMEOUT" ] || fail "$terminating pod(s) still terminating after ${SMOKE_TIMEOUT}s"
@@ -86,7 +88,7 @@ while :; do
 	waited=$((waited + 2))
 done
 
-kctl run "$POD" --image="$CURL_IMAGE" --restart=Never --env="RELEASE=$RELEASE" \
+kctl run "$POD" --image="$CURL_IMAGE" --restart=Never --env="FULLNAME=$FULLNAME" \
 	--command -- sh -c "$CHECKS" >/dev/null
 
 phase=$(wait_pod_done "$POD" "$SMOKE_TIMEOUT")

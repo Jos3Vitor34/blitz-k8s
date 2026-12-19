@@ -18,29 +18,34 @@ LOAD_RPS=${LOAD_RPS:-40}
 LOAD_SIMULATIONS=${LOAD_SIMULATIONS:-20000}
 LOAD_DURATION=${LOAD_DURATION:-300s}
 
-HPA="$RELEASE-stable"
-POD="blitz-loadgen-hpa-$(date +%s)"
+POD=$(unique_name blitz-loadgen-hpa)
 START=$(date +%s)
 
 trap 'delete_pod "$POD"' EXIT
 trap 'exit 130' INT TERM
 
+resolve_release
+HPA="$FULLNAME-stable"
 kctl get hpa "$HPA" >/dev/null 2>&1 || fail "HPA $NAMESPACE/$HPA not found: deploy in HPA mode first (make deploy)"
 
-# sample prints "<current> <desired> <cpu%>" from the HPA status.
+# sample prints "<current>|<desired>|<cpu%>" from the HPA status. The fixed
+# delimiter keeps the columns in place when a field is still empty.
 sample() {
 	kctl get hpa "$HPA" -o \
-		jsonpath='{.status.currentReplicas} {.status.desiredReplicas} {.status.currentMetrics[0].resource.current.averageUtilization}'
+		jsonpath='{.status.currentReplicas}|{.status.desiredReplicas}|{.status.currentMetrics[0].resource.current.averageUtilization}'
 }
 
 # watch_until <timeout> <awk condition on $1=current>: logs the timeline until the condition holds.
 watch_until() {
 	deadline=$(($(date +%s) + $1))
 	while :; do
-		s=$(sample)
-		set -- "$1" "$2" $s
-		printf 't=%4ss  replicas=%s  desired=%s  cpu=%s%%\n' "$(($(date +%s) - START))" "${3:-?}" "${4:-?}" "${5:-?}"
-		if [ -n "${3:-}" ] && awk -v cur="$3" "BEGIN { exit !($2) }"; then
+		# A failed poll (an API blip) reads as empty fields and is retried.
+		s=$(sample 2>/dev/null) || s="||"
+		IFS='|' read -r cur desired cpu <<EOF
+$s
+EOF
+		printf 't=%4ss  replicas=%s  desired=%s  cpu=%s%%\n' "$(($(date +%s) - START))" "${cur:-?}" "${desired:-?}" "${cpu:-?}"
+		if [ -n "$cur" ] && awk -v cur="$cur" "BEGIN { exit !($2) }"; then
 			return 0
 		fi
 		[ "$(date +%s)" -lt "$deadline" ] || return 1
@@ -53,6 +58,9 @@ watch_until() {
 echo "waiting for a 1-replica baseline"
 watch_until "$SCALE_DOWN_TIMEOUT" "cur == 1" ||
 	fail "HPA is not at a 1-replica baseline after ${SCALE_DOWN_TIMEOUT}s"
+# Keep-alive stays on: every connection lands on the single baseline pod, which
+# saturates it and drives the scale-out this check measures. Spreading load to
+# the new pods is not needed here (verify-canary uses --keepalive=false for that).
 start_loadgen "$POD" --rps "$LOAD_RPS" --duration "$LOAD_DURATION" \
 	--simulations "$LOAD_SIMULATIONS" --concurrency 32
 echo "load started: pod $POD, ${LOAD_RPS} rps x ${LOAD_SIMULATIONS} simulations"

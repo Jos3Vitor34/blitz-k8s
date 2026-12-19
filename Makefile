@@ -22,10 +22,14 @@ IMAGE_SIZE_LIMIT    ?= 15000000
 KUBE_CONTEXT        := kind-$(CLUSTER)
 # The image-id annotation changes whenever the local image is rebuilt under the
 # same tag, so `helm upgrade` rolls the pods instead of keeping the old build.
-HELM_DEPLOY         := helm upgrade --install $(RELEASE) $(CHART) --kube-context $(KUBE_CONTEXT) \
+# The image ID is read first: a failed command substitution inside an argument
+# does not stop sh, and would deploy with an empty annotation.
+# Extra helm flags may be appended after $(HELM_DEPLOY).
+HELM_DEPLOY         := img_id="$$(docker image inspect -f '{{.Id}}' $(IMAGE):$(TAG))" && \
+	helm upgrade --install $(RELEASE) $(CHART) --kube-context $(KUBE_CONTEXT) \
 	--namespace $(NAMESPACE) --create-namespace \
 	--set image.repository=$(IMAGE) --set image.tag=$(TAG) --set image.pullPolicy=Never \
-	--set-string "podAnnotations.blitz-engine/image-id=$$(docker image inspect -f '{{.Id}}' $(IMAGE):$(TAG))" \
+	--set-string "podAnnotations.blitz-engine/image-id=$$img_id" \
 	--wait --timeout 3m
 
 KUBECONFORM_CRD_SCHEMAS := https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json
@@ -120,16 +124,16 @@ docker-build: ## Build the engine and loadgen images ($(IMAGE):$(TAG), $(LOADGEN
 	docker build --target loadgen -t $(LOADGEN_IMAGE):$(TAG) .
 
 .PHONY: docker-size
-docker-size: ## Fail when the engine image exceeds IMAGE_SIZE_LIMIT bytes (15 MB)
+docker-size: ## Fail when the engine image reaches IMAGE_SIZE_LIMIT bytes (15 MB)
 	@# Sum the uncompressed layer sizes: with the containerd image store,
 	@# `docker image inspect .Size` also counts the compressed blobs kept on disk.
 	@sizes="$$(docker history --human=false --format '{{.Size}}' $(IMAGE):$(TAG))" || exit 1; \
 	size="$$(printf '%s\n' "$$sizes" | awk '{ s += $$1 } END { printf "%d", s }')"; \
 	mb="$$(awk -v s="$$size" 'BEGIN { printf "%.2f", s / 1000000 }')"; \
-	if [ "$$size" -gt "$(IMAGE_SIZE_LIMIT)" ]; then \
-		echo "$(IMAGE):$(TAG) is $$mb MB ($$size bytes), over the $(IMAGE_SIZE_LIMIT)-byte limit"; exit 1; \
+	if [ "$$size" -ge "$(IMAGE_SIZE_LIMIT)" ]; then \
+		echo "$(IMAGE):$(TAG) is $$mb MB ($$size bytes), not under the $(IMAGE_SIZE_LIMIT)-byte limit"; exit 1; \
 	fi; \
-	echo "$(IMAGE):$(TAG) is $$mb MB ($$size bytes), within the $(IMAGE_SIZE_LIMIT)-byte limit"
+	echo "$(IMAGE):$(TAG) is $$mb MB ($$size bytes), under the $(IMAGE_SIZE_LIMIT)-byte limit"
 
 ##@ Kind cluster
 
@@ -157,8 +161,14 @@ deploy-canary: ## Install or upgrade the release in Canary 90/10 mode
 smoke: ## Smoke-test the deployed release through its Service
 	KUBE_CONTEXT=$(KUBE_CONTEXT) NAMESPACE=$(NAMESPACE) RELEASE=$(RELEASE) sh hack/smoke.sh
 
+# The steps depend on each other, so they run in order even under `make -j`.
 .PHONY: e2e
-e2e: docker-build kind-up kind-load deploy smoke ## Build, create the cluster, deploy and smoke-test
+e2e: ## Build, create the cluster, deploy and smoke-test
+	$(MAKE) docker-build
+	$(MAKE) kind-up
+	$(MAKE) kind-load
+	$(MAKE) deploy
+	$(MAKE) smoke
 
 ##@ Live checks
 

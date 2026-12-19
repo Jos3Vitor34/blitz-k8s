@@ -10,11 +10,11 @@ SCRIPT=LOAD
 . "$(dirname "$0")/lib.sh"
 
 LOAD_TIMEOUT=${LOAD_TIMEOUT:-900}
-POD="blitz-loadgen-$(date +%s)"
+POD=$(unique_name blitz-loadgen)
 trap 'delete_pod "$POD"' EXIT
 trap 'exit 130' INT TERM
 
-kctl get service "$RELEASE" >/dev/null 2>&1 || fail "service $NAMESPACE/$RELEASE not found in context $KUBE_CONTEXT"
+resolve_release
 start_loadgen "$POD" "$@"
 phase=$(wait_pod_done "$POD" "$LOAD_TIMEOUT")
 kctl logs "$POD"
