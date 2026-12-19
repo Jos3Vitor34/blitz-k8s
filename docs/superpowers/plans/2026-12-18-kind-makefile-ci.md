@@ -10,6 +10,8 @@
 
 **Spec:** `SPEC.md` §6 (loadgen), §7 (image), §8.1 (Kind), §9 (Makefile & CI), §11 acceptance criteria 4, 6, 7, 8; `CLAUDE.md` §6 and §8.3.
 
+**Status:** implemented on `feat/kind-makefile-ci`. The task text below describes what was built; where the build departed from the first draft of this plan, see [As-built changes](#as-built-changes) at the end.
+
 ## Global Constraints
 
 - Kind cluster: 1 `control-plane` + 2 `worker` nodes; metrics-server patched with `--kubelet-insecure-tls`.
@@ -24,8 +26,8 @@
 ## Review Focus
 
 1. **`make kind-up` on an existing cluster** — a second run must not fail or recreate the cluster; it still ensures metrics-server is patched and ready. Test: run `make kind-up` twice in Task 3, second run prints `cluster "blitz" already exists` and exits 0.
-2. **A failing smoke/verify script leaves a stray `kubectl port-forward` or loadgen pod behind** — the next run then fails on a busy port or an existing pod name. Test: `make smoke` with no release deployed exits non-zero within its timeout, and afterwards no `port-forward` process and no `blitz-loadgen-*` pod remain (Task 3, Task 4).
-3. **Canary share measured while canary pods are still rolling out or not ready** — the split would read far from 10% and the check would flap. Test: `verify-canary.sh` waits for both Deployments' rollouts and for 10 ready endpoints before load (Task 4).
+2. **A failing smoke/verify script leaves a stray pod behind** — the next run then trips over leftovers. Test: `make smoke` with no release deployed exits non-zero at once, and afterwards no `blitz-smoke-*` or `blitz-loadgen-*` pod remains (Task 3, Task 4). Pod names carry the time and the shell PID (`unique_name`), so two runs in the same second do not collide.
+3. **Canary share measured while canary pods are still rolling out or not ready** — the split would read far from 10% and the check would flap. Test: `verify-canary.sh` waits for both Deployments' rollouts and for exactly 10 ready endpoints (9 stable + 1 canary) before load (Task 4).
 4. **Keep-alive reuse skews the canary split** — with reused connections the share depends on how ~N connections landed, not on 3000 requests. Test: Go test that `--keepalive=false` opens one TCP connection per request (Task 1).
 5. **Image tag drift between `kind load` and `helm upgrade`** — the pod would sit in `ErrImageNeverPull`/`ImagePullBackOff`. Both use `$(TAG)`; Helm sets `image.pullPolicy=Never` in Kind deploys so a missing image fails fast instead of trying a registry. Test: smoke after `make kind-load deploy` succeeds (Task 3).
 
@@ -54,11 +56,11 @@
 
 **Files:**
 - Create: `Makefile`
-- Modify: `Dockerfile` (builder also compiles `/out/blitz-loadgen`; new stage `loadgen` on `gcr.io/distroless/static-debian12:nonroot`, `USER 65532:65532`, `ENTRYPOINT ["/blitz-loadgen"]`, placed **before** the final engine stage so a plain `docker build` still yields the engine)
+- Modify: `Dockerfile` (builder also compiles `/out/blitz-loadgen`; new stage `loadgen` on `gcr.io/distroless/static-debian12:nonroot`, `USER 65532:65532`, `ENTRYPOINT ["/blitz-loadgen"]`, placed **before** the final engine stage so a plain `docker build` still yields the engine; both base images pinned by multi-arch index digest via `GOLANG_DIGEST` / `DISTROLESS_DIGEST`)
 - Modify: `.dockerignore` only if the build needs it (it should not)
 
 **Interfaces:**
-- Produces make targets: `help` (default; lists `##`-documented targets), `fmt` (`gofmt -s -w .`), `fmt-check` (fails listing files when `gofmt -s -l .` is non-empty), `vet`, `lint`, `test` (`go test -race -cover ./...`), `test-docker` (same in `golang:$(GO_VERSION)` container), `bench` (runs the simulator benchmarks and fails unless the `BenchmarkSimulateSingleIteration` line reports `0 allocs/op`), `build` (both binaries to `bin/`), `helm-lint`, `helm-test` (`sh hack/test-helm.sh`), `helm-validate` (render default/canary/ServiceMonitor profiles → `ghcr.io/yannh/kubeconform:$(KUBECONFORM_VERSION)` with the CRDs-catalog schema location), `docker-build` (`$(IMAGE):$(TAG)` and `$(LOADGEN_IMAGE):$(TAG)` via `--target loadgen`), `docker-size` (fails when `docker image inspect -f '{{.Size}}' $(IMAGE):$(TAG)` > `$(IMAGE_SIZE_LIMIT)`, prints size in MB either way), `check` (fmt-check + vet + lint + test + helm-lint + helm-test).
+- Produces make targets: `help` (default; lists `##`-documented targets), `fmt` (`gofmt -s -w .`), `fmt-check` (fails listing files when `gofmt -s -l .` is non-empty), `vet`, `lint`, `test` (`go test -race -cover ./...`), `test-docker` (same in `golang:$(GO_VERSION)` container), `bench` (runs the simulator benchmarks and fails unless the `BenchmarkSimulateSingleIteration` line reports `0 allocs/op`), `build` (both binaries to `bin/`), `helm-lint`, `helm-test` (`sh hack/test-helm.sh`), `helm-validate` (render default/canary/ServiceMonitor profiles → `ghcr.io/yannh/kubeconform:$(KUBECONFORM_VERSION)` with the CRDs-catalog schema location), `docker-build` (`$(IMAGE):$(TAG)` and `$(LOADGEN_IMAGE):$(TAG)` via `--target loadgen`), `docker-size` (sums the uncompressed layer sizes from `docker history`, fails when the sum is `>= $(IMAGE_SIZE_LIMIT)`, prints the size in MB either way; `docker image inspect .Size` is not used because the containerd image store also counts compressed blobs), `check` (fmt-check + vet + lint + test + helm-lint + helm-test).
 
 - [ ] **Step 1: RED** — `make help` → Expected: `No targets specified and no makefile found`. `make docker-size IMAGE_SIZE_LIMIT=1000` must later FAIL (gate can fail).
 - [ ] **Step 2: Implement** `Makefile` (`.PHONY` all targets, `SHELL := sh`, `.DEFAULT_GOAL := help`) and the Dockerfile `loadgen` stage.
@@ -69,15 +71,17 @@
 
 **Files:**
 - Create: `deploy/kind/cluster-config.yaml` (name-less; `kind: Cluster`, `apiVersion: kind.x-k8s.io/v1alpha4`, nodes `control-plane`, `worker`, `worker`, each `image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5`); delete `deploy/kind/.gitkeep`
-- Create: `hack/kind-up.sh` (create cluster `$CLUSTER` unless `kind get clusters` lists it; apply `https://github.com/kubernetes-sigs/metrics-server/releases/download/v0.9.2/components.yaml`; add `--kubelet-insecure-tls` via JSON patch only if absent; `kubectl -n kube-system rollout status deploy/metrics-server --timeout=180s`)
-- Create: `hack/smoke.sh` (`kubectl port-forward svc/$RELEASE 18080:80` in background, `trap` kills it; waits up to 30s for the port; asserts `/healthz` 200 + `"status":"ok"`, `/readyz` 200, `/metrics` contains `blitz_http_requests_total`, `POST /api/v1/simulate` with `{"simulations":1000,"seed":42}` → 200, header `X-App-Version` present, 32 `"team_id"` entries; prints `SMOKE OK`)
-- Modify: `Makefile` targets `kind-up`, `kind-down`, `kind-load` (`kind load docker-image $(IMAGE):$(TAG) $(LOADGEN_IMAGE):$(TAG) --name $(CLUSTER)`), `deploy` (`helm upgrade --install $(RELEASE) $(CHART) -n $(NAMESPACE) --create-namespace --set image.tag=$(TAG) --set image.pullPolicy=Never --wait --timeout 3m`), `deploy-canary` (same + `--set canary.enabled=true --set autoscaling.enabled=false`), `smoke`, `e2e` (`docker-build kind-up kind-load deploy smoke`)
+- Create: `deploy/kind/metrics-server/kustomization.yaml` (metrics-server v0.9.2 `components.yaml` plus a JSON patch adding `--kubelet-insecure-tls`)
+- Create: `hack/kind-up.sh` (create cluster `$CLUSTER` unless `kind get clusters` lists it; `kubectl apply -k deploy/kind/metrics-server`; `kubectl -n kube-system rollout status deployment/metrics-server --timeout=180s`; every call passes `--context kind-$CLUSTER`)
+- Create: `hack/lib.sh` (shared helpers: `kctl` with an explicit context and namespace, `fail`, `delete_pod`, `unique_name`, `resolve_release`, `duration_seconds`, `wait_pod_done`, `start_loadgen`)
+- Create: `hack/smoke.sh` (runs the checks **in-cluster** from a short-lived `curlimages/curl` pod against `http://$FULLNAME`, so traffic goes through the Service and the NetworkPolicy and nothing runs in the background on the host; first waits until no pod of the release is terminating; asserts `/healthz` 200 + `"status":"ok"`, `/readyz` 200 + `"status":"ready"`, `POST /api/v1/simulate` with `{"simulations":1000,"seed":42}` → 200, header `X-App-Version` present, 32 `"team_id"` entries, then `/metrics` contains `blitz_http_requests_total`; prints `SMOKE OK`)
+- Modify: `Makefile` targets `kind-up`, `kind-down`, `kind-load` (`kind load docker-image $(IMAGE):$(TAG) $(LOADGEN_IMAGE):$(TAG) --name $(CLUSTER)`), `deploy` (`$(HELM_DEPLOY)`: reads the local image ID first, then `helm upgrade --install $(RELEASE) $(CHART) --kube-context kind-$(CLUSTER) -n $(NAMESPACE) --create-namespace --set image.repository=$(IMAGE) --set image.tag=$(TAG) --set image.pullPolicy=Never --set-string podAnnotations.blitz-engine/image-id=<id> --wait --timeout 3m`; the annotation rolls the pods when an image is rebuilt under the same tag), `deploy-canary` (same + `--set canary.enabled=true --set autoscaling.enabled=false`), `smoke`, `e2e` (runs `docker-build`, `kind-up`, `kind-load`, `deploy`, `smoke` as sequential `$(MAKE)` calls, so `make -j` cannot reorder them)
 
 **Interfaces:**
 - Consumes: `docker-build`, variables from Global Constraints.
-- Produces: a running release `$(RELEASE)` in namespace `$(NAMESPACE)` of cluster `$(CLUSTER)`; `hack/smoke.sh` env contract `NAMESPACE`, `RELEASE`, `LOCAL_PORT` (default `18080`).
+- Produces: a running release `$(RELEASE)` in namespace `$(NAMESPACE)` of cluster `$(CLUSTER)`; `hack/*.sh` env contract `KUBE_CONTEXT`, `NAMESPACE`, `RELEASE`, `LOADGEN_IMAGE`. Scripts never assume the object names equal `$RELEASE`: `resolve_release` reads the Service name (`$FULLNAME`) from the `app.kubernetes.io/instance` label, because the chart names objects `<release>-blitz-engine` unless the release name already contains `blitz-engine`.
 
-- [ ] **Step 1: RED** — `make kind-up` then `make smoke` before any deploy → Expected: FAIL within ~30s (`service "blitz-engine" not found`), no leftover port-forward (`ps | grep port-forward` empty).
+- [ ] **Step 1: RED** — `make kind-up` then `make smoke` before any deploy → Expected: FAIL at once (`no Service for release blitz-engine`), no leftover smoke pod.
 - [ ] **Step 2: Implement** the config, scripts and targets.
 - [ ] **Step 3: GREEN** — `make kind-up` (twice: second run reports the cluster exists and exits 0), `kubectl get nodes` shows 3 `Ready` nodes, `kubectl top nodes` returns data within 2 min, `make docker-build kind-load deploy smoke` → `SMOKE OK`.
 - [ ] **Step 4: Commit** `feat(kind): add Kind cluster, metrics-server bootstrap and smoke test`
@@ -90,13 +94,13 @@
 
 **Interfaces:**
 - Consumes: `deploy`, `deploy-canary`, `kind-load` (Task 3), `--keepalive` (Task 1).
-- Produces: in-cluster loadgen invocation `kubectl -n $NAMESPACE run blitz-loadgen-<suffix> --image=$LOADGEN_IMAGE:$TAG --image-pull-policy=Never --restart=Never -- --url http://$RELEASE/api/v1/simulate ...`; scripts always delete their pod in a `trap`.
+- Produces: in-cluster loadgen invocation (`start_loadgen`) `kubectl -n $NAMESPACE run blitz-loadgen-<suffix> --image=$LOADGEN_IMAGE --image-pull-policy=Never --restart=Never -- --url http://$FULLNAME/api/v1/simulate ...`; scripts always delete their pod in a `trap`. `wait_pod_done` polls the pod phase, fails at once on `ErrImageNeverPull`, `ImagePullBackOff` and other start errors, and retries a failed poll until its timeout.
 
 - [ ] **Step 1: Write the scripts with tunable expectations**
-  - `verify-hpa.sh`: requires HPA mode (`kubectl get hpa $RELEASE-stable` exists); starts loadgen (`--rps 40 --duration ${LOAD_DURATION:-180s} --simulations 20000 --concurrency 32`) detached; polls `.status.currentReplicas` every 5s, PASS-1 when `> ${MIN_SCALE_OUT:-1}` within `${SCALE_OUT_TIMEOUT:-240}`s; deletes the loadgen pod; PASS-2 when replicas return to `1` within `${SCALE_DOWN_TIMEOUT:-300}`s. Prints the replica timeline.
-  - `verify-canary.sh`: runs `make`-independent `helm upgrade` in canary mode, waits for both rollouts and for 10 ready endpoints in the EndpointSlices of `svc/$RELEASE`; runs loadgen attached (`--rps 50 --duration 60s --simulations 1000 --concurrency 16 --keepalive=false`); parses the `v2-canary` percent from the report; PASS when within `[${CANARY_MIN_PCT:-6}, ${CANARY_MAX_PCT:-14}]` and errors are 0.
+  - `verify-hpa.sh`: requires HPA mode (`kubectl get hpa $FULLNAME-stable` exists); first waits for a 1-replica baseline, so a leftover scale-out cannot pass the check; starts loadgen (`--rps 40 --duration ${LOAD_DURATION:-300s} --simulations 20000 --concurrency 32`, keep-alive on so the load saturates the baseline pod) detached; samples `currentReplicas|desiredReplicas|cpu%` every 5s (fixed `|` delimiter, so an empty field cannot shift the columns), PASS-1 when replicas `> ${MIN_SCALE_OUT:-1}` within `${SCALE_OUT_TIMEOUT:-240}`s; deletes the loadgen pod; PASS-2 when replicas return to `1` within `${SCALE_DOWN_TIMEOUT:-300}`s. Prints the replica timeline.
+  - `verify-canary.sh`: expects the release already in canary mode — the `make verify-canary` target depends on `deploy-canary`, so the script runs no `helm upgrade` itself; waits for both rollouts and for exactly as many ready endpoints in the EndpointSlices of `svc/$FULLNAME` as the two Deployments' replicas; runs loadgen (`--rps 50 --duration ${LOAD_DURATION:-60s} --simulations 1000 --concurrency 16 --keepalive=false`) and waits for it with a timeout of the parsed duration (`duration_seconds`: `90s`, `2m`, `1m30s`, `1h`, `ms`) + 120s; parses the `v2-canary` percent from the report; PASS when within `[${CANARY_MIN_PCT:-6}, ${CANARY_MAX_PCT:-14}]` and errors are 0.
 - [ ] **Step 2: RED** — `make verify-canary CANARY_MIN_PCT=40` → Expected: FAIL naming the measured share; `make verify-hpa MIN_SCALE_OUT=9` → Expected: FAIL at scale-out timeout (max is 5). Both leave no loadgen pod behind.
-- [ ] **Step 3: GREEN** — `make deploy verify-hpa` → PASS with timeline (scale-out > 1, back to 1); `make verify-canary` → PASS with measured split; `make deploy` returns the release to HPA mode afterwards.
+- [ ] **Step 3: GREEN** — `make verify-hpa` (depends on `deploy`) → PASS with timeline (scale-out > 1, back to 1); `make verify-canary` (depends on `deploy-canary`) → PASS with measured split; `make deploy` returns the release to HPA mode afterwards.
 - [ ] **Step 4: Commit** `feat(kind): add live HPA scale-out and canary split verification`
 
 ### Task 5: GitHub Actions CI
@@ -110,7 +114,7 @@
   - `lint`: checkout, setup-go (`go-version-file: go.mod`), golangci-lint-action (`version: v2.15.0`), `make fmt-check vet`.
   - `test`: checkout, setup-go, `make test bench` (bench asserts `0 allocs/op` on `BenchmarkSimulateSingleIteration` — grep in the target).
   - `helm`: checkout, setup-helm `v3.22.2`, `make helm-lint helm-test helm-validate`.
-  - `e2e` (`needs: [lint, test, helm]`): checkout, setup-go, setup-helm, `go install sigs.k8s.io/kind@v0.33.0`, `make docker-build docker-size e2e TAG=ci`; `if: failure()` step dumps `kubectl get all,events -A` and `kubectl -n blitz logs -l app=blitz-engine --tail=100`.
+  - `e2e` (`needs: [lint, test, helm]`, `env: TAG: ci`): checkout, setup-go, setup-helm, `go install sigs.k8s.io/kind@v0.33.0`, `make docker-build docker-size`, then `make kind-up kind-load deploy smoke`; `if: failure()` step dumps `kubectl --context kind-blitz get all,events -A`, `describe pods` and `logs -l app=blitz-engine --tail=100`.
 
 - [ ] **Step 1: RED** — `actionlint` on an empty workflow skeleton with a deliberate wrong key → Expected: error reported (proves the linter runs on the file).
 - [ ] **Step 2: Implement** the workflow.
@@ -125,3 +129,18 @@
 - [ ] **Step 1:** SPEC first, then both READMEs in sync, then CLAUDE.md.
 - [ ] **Step 2:** Run the full CLAUDE.md §6 checklist plus `make check helm-validate docker-size` and `actionlint`. All green.
 - [ ] **Step 3: Commit** `docs: document Kind, Makefile and CI workflow`
+
+---
+
+## As-built changes
+
+Departures from the first draft of this plan, with the reason for each. The task text above already reflects them.
+
+- **Smoke test in-cluster, not through `port-forward`.** A host-side `kubectl port-forward` bypasses the Service and the NetworkPolicy, pins every connection to one pod, and on Windows outlives `kill`. `hack/smoke.sh` runs its checks from a short-lived curl pod instead, and waits for terminating pods of the release first (they answer `/readyz` with 503 during their 3s drain).
+- **`verify-canary.sh` does not run `helm upgrade`.** Deploying stays in the Makefile (`verify-canary: deploy-canary`), so the deploy flags live in one place (`HELM_DEPLOY`).
+- **metrics-server through kustomize.** `deploy/kind/metrics-server/kustomization.yaml` applies the release manifest and the `--kubelet-insecure-tls` patch in one idempotent `kubectl apply -k`.
+- **Explicit kube context.** Every cluster command passes `--context kind-$(CLUSTER)`; other contexts on the dev machine may point at real clusters.
+- **Image-ID pod annotation.** Rebuilding an image under the same tag would leave `helm upgrade` with nothing to change; the `blitz-engine/image-id` annotation rolls the pods. `HELM_DEPLOY` reads the ID before calling helm, so a missing local image stops the deploy instead of deploying an empty annotation.
+- **Size gate on uncompressed layers, strictly under 15 MB.** `docker image inspect .Size` counts compressed blobs too with the containerd store; `docker-size` sums `docker history` and fails at `>= 15000000` bytes. The engine measures 14,942,208 bytes, so the base images are pinned by digest: an upstream rebuild of a floating tag must not break the gate in an unrelated change.
+- **Script robustness from review.** Object names come from `resolve_release` (`$FULLNAME`), not `$RELEASE`; durations are parsed with units; the HPA sampler uses a fixed delimiter; `wait_pod_done` fails fast on image and config errors and retries failed polls; listing errors are no longer masked by `grep -c ... || true`; `e2e` runs its steps sequentially under `make -j`; pod names are unique per run.
+- **Measured on Kind (2026-12-19).** `verify-hpa`: 1 → 3 → 5 → 1 replicas. `verify-canary`: 9.15% `v2-canary` over 3015 requests, 0 errors.
