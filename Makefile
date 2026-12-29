@@ -17,6 +17,8 @@ TAG                 ?= dev
 GO_VERSION          ?= 1.27.5
 KUBECONFORM_VERSION ?= v0.8.0
 GOVULNCHECK_VERSION ?= v1.11.0
+# kube-prometheus-stack chart (Prometheus Operator, Prometheus, Grafana).
+KPS_VERSION         ?= 96.13.1
 # SPEC.md section 7: the engine image must stay under 15 MB.
 IMAGE_SIZE_LIMIT    ?= 15000000
 # Cluster targets always name the Kind context, never the current one.
@@ -25,12 +27,17 @@ KUBE_CONTEXT        := kind-$(CLUSTER)
 # same tag, so `helm upgrade` rolls the pods instead of keeping the old build.
 # The image ID is read first: a failed command substitution inside an argument
 # does not stop sh, and would deploy with an empty annotation.
+# When the cluster has the Prometheus Operator (make monitoring-up), the release
+# is always deployed with its ServiceMonitor and dashboard, so changing the
+# release mode never drops the monitoring.
 # Extra helm flags may be appended after $(HELM_DEPLOY).
 HELM_DEPLOY         := img_id="$$(docker image inspect -f '{{.Id}}' $(IMAGE):$(TAG))" && \
+	operator="$$(kubectl --context $(KUBE_CONTEXT) get crd servicemonitors.monitoring.coreos.com --ignore-not-found -o name)" && \
 	helm upgrade --install $(RELEASE) $(CHART) --kube-context $(KUBE_CONTEXT) \
 	--namespace $(NAMESPACE) --create-namespace \
 	--set image.repository=$(IMAGE) --set image.tag=$(TAG) --set image.pullPolicy=Never \
 	--set-string "podAnnotations.blitz-engine/image-id=$$img_id" \
+	$${operator:+--set serviceMonitor.enabled=true --set serviceMonitor.interval=5s --set grafanaDashboard.enabled=true} \
 	--wait --timeout 3m
 
 KUBECONFORM_CRD_SCHEMAS := https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json
@@ -46,7 +53,7 @@ endif
 
 .PHONY: help
 help: ## List the available targets
-	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z0-9_-]+:.*## / { printf "  %-15s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
+	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z0-9_-]+:.*## / { printf "  %-17s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
 
 ##@ Go
 
@@ -100,19 +107,20 @@ check: fmt-check vet lint $(TEST_TARGET) helm-lint helm-test ## Run every static
 ##@ Helm
 
 .PHONY: helm-lint
-helm-lint: ## Lint the chart in the HPA and Canary profiles
+helm-lint: ## Lint the chart in the HPA, Canary and monitoring profiles
 	helm lint $(CHART) --strict
 	helm lint $(CHART) --strict --set canary.enabled=true --set autoscaling.enabled=false
+	helm lint $(CHART) --strict --set serviceMonitor.enabled=true --set grafanaDashboard.enabled=true
 
 .PHONY: helm-test
 helm-test: ## Run the chart render tests
 	sh hack/test-helm.sh
 
 .PHONY: helm-validate
-helm-validate: ## Validate rendered manifests with kubeconform (default, canary, ServiceMonitor)
+helm-validate: ## Validate rendered manifests with kubeconform (default, canary, monitoring)
 	@# Render before piping: sh has no pipefail, so a failed render would
 	@# otherwise reach kubeconform as empty input and "validate" 0 resources.
-	@for profile in "" "--set canary.enabled=true --set autoscaling.enabled=false" "--set serviceMonitor.enabled=true"; do \
+	@for profile in "" "--set canary.enabled=true --set autoscaling.enabled=false" "--set serviceMonitor.enabled=true --set grafanaDashboard.enabled=true"; do \
 		echo "kubeconform profile: $${profile:-default}"; \
 		manifests="$$(helm template $(RELEASE) $(CHART) $$profile)" || exit 1; \
 		[ -n "$$manifests" ] || { echo "helm template rendered nothing"; exit 1; }; \
@@ -175,6 +183,32 @@ e2e: ## Build, create the cluster, deploy and smoke-test
 	$(MAKE) deploy
 	$(MAKE) smoke
 
+##@ Monitoring
+
+.PHONY: monitoring-up
+monitoring-up: ## Install Prometheus and Grafana (kube-prometheus-stack) in the Kind cluster
+	helm upgrade --install monitoring oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack \
+		--version $(KPS_VERSION) --kube-context $(KUBE_CONTEXT) \
+		--namespace monitoring --create-namespace \
+		-f deploy/kind/monitoring/values.yaml --wait --timeout 5m
+
+.PHONY: grafana
+grafana: ## Open Grafana on http://localhost:3000 (read-only, no login; Ctrl+C to stop)
+	@echo "Grafana: http://localhost:3000"
+	kubectl --context $(KUBE_CONTEXT) -n monitoring port-forward svc/monitoring-grafana 3000:80
+
+# The steps depend on each other, so they run in order even under `make -j`.
+.PHONY: demo
+demo: ## Everything in one command: images, cluster, Prometheus, Grafana and the release
+	$(MAKE) docker-build
+	$(MAKE) kind-up
+	$(MAKE) kind-load
+	$(MAKE) monitoring-up
+	$(MAKE) deploy
+	$(MAKE) verify-monitoring
+	@echo
+	@echo "Next: 'make grafana' in one terminal, then 'make verify-hpa' or 'make verify-canary' in another."
+
 ##@ Live checks
 
 CLUSTER_ENV := KUBE_CONTEXT=$(KUBE_CONTEXT) NAMESPACE=$(NAMESPACE) RELEASE=$(RELEASE) \
@@ -192,3 +226,7 @@ verify-hpa: deploy ## Switch to HPA mode and verify scale-out under load and sca
 .PHONY: verify-canary
 verify-canary: deploy-canary ## Switch to Canary mode and verify the ~90/10 traffic split
 	$(CLUSTER_ENV) sh hack/verify-canary.sh
+
+.PHONY: verify-monitoring
+verify-monitoring: ## Verify that Prometheus scrapes the release and Grafana serves the dashboard
+	$(CLUSTER_ENV) sh hack/verify-monitoring.sh

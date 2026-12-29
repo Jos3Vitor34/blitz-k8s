@@ -96,3 +96,12 @@ serviceMonitor:
   interval: 15s
   # Extra labels, e.g. the "release" label your Prometheus selects on.
   labels: {}
+
+# Grafana dashboard (dashboards/blitz-engine.json) in a ConfigMap for the Grafana
+# sidecar. The dashboard has namespace and service selectors, so enable it in
+# only one release per Grafana.
+grafanaDashboard:
+  enabled: false
+  # Must match the label the sidecar watches (sidecar.dashboards.label).
+  labels:
+    grafana_dashboard: "1"

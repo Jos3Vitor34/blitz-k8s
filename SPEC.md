@@ -27,10 +27,12 @@ blitz-k8s/
 ├── deploy/
 │   ├── helm/
 │   │   └── blitz-engine/               # Helm v3 chart (Deployments, Service, HPA, PDB, NetPol, ServiceMonitor)
+│   │       ├── dashboards/             # Grafana dashboard JSON (section 8.4)
 │   │       └── templates/
 │   └── kind/
 │       ├── cluster-config.yaml         # Local multi-node Kind cluster configuration
-│       └── metrics-server/             # metrics-server kustomization (+ --kubelet-insecure-tls)
+│       ├── metrics-server/             # metrics-server kustomization (+ --kubelet-insecure-tls)
+│       └── monitoring/                 # kube-prometheus-stack values for the local cluster
 ├── hack/
 │   ├── lib.sh                          # Shared helpers for the cluster scripts
 │   ├── kind-up.sh                      # Creates the Kind cluster and installs metrics-server
@@ -38,6 +40,7 @@ blitz-k8s/
 │   ├── load.sh                         # Runs blitz-loadgen inside the cluster
 │   ├── verify-hpa.sh                   # Live HPA scale-out / scale-down check (acceptance 6)
 │   ├── verify-canary.sh                # Live 90/10 canary split check (acceptance 7)
+│   ├── verify-monitoring.sh            # Live Prometheus and Grafana check (acceptance 9)
 │   └── test-helm.sh                    # Helm chart render tests (section 8.3)
 ├── internal/
 │   ├── httpapi/                        # HTTP handlers, middleware, request validation, JSON contracts
@@ -302,21 +305,29 @@ The sequence lives in `serve(ctx, logger, srv, ln, ready, shutdownTimings)` in `
   - Explicit ingress allow on TCP `8080` from any source for application traffic and Prometheus scraping.
   - Zero egress required (fully self-contained binary): `egress: []`.
 - **ServiceMonitor (`monitoring.coreos.com/v1`):** Optional (`serviceMonitor.enabled: false` by default), scrapes `/metrics` on port `http` every `serviceMonitor.interval` (`15s`); `serviceMonitor.labels` adds labels for the Prometheus selector.
+- **Grafana dashboard:** Optional (`grafanaDashboard.enabled: false` by default). A `ConfigMap` named `<fullname>-dashboard` holds `dashboards/blitz-engine.json` under the `grafanaDashboard.labels` (`grafana_dashboard: "1"`) that the Grafana sidecar watches.
 
 ### 8.3 Chart Verification
-- `hack/test-helm.sh` renders the chart in the HPA, Canary, static and ServiceMonitor profiles and asserts every value in section 8.2 (POSIX `sh`, needs `helm` on `PATH`).
+- `hack/test-helm.sh` renders the chart in the HPA, Canary, static, ServiceMonitor and Grafana dashboard profiles and asserts every value in section 8.2 (POSIX `sh`, needs `helm` on `PATH`).
 - Rendered manifests are validated with `kubeconform -strict` against the Kubernetes schemas and the CRDs catalog (ServiceMonitor).
+
+### 8.4 Monitoring on Kind (`deploy/kind/monitoring`)
+- `make monitoring-up` installs `kube-prometheus-stack` 96.13.1 as release `monitoring` in namespace `monitoring`, trimmed for a laptop: Prometheus Operator, one Prometheus, kube-state-metrics and Grafana. Alertmanager, node-exporter, control-plane scraping and the bundled rules and dashboards are off.
+- Prometheus selects every ServiceMonitor in the cluster. When the cluster has the Prometheus Operator, the Kind deploy targets turn on `serviceMonitor` (5s interval) and `grafanaDashboard`, so switching between HPA and Canary mode never drops the monitoring.
+- Grafana has no password to share: anonymous access is read-only (`Viewer`), the login form is off, and the Service is `ClusterIP`, reachable only with `make grafana` (`http://localhost:3000`).
+- **Dashboard (`deploy/helm/blitz-engine/dashboards/blitz-engine.json`, UID `blitz-engine`):** the file loaded on Kind is the one to import elsewhere; the data source, namespace and service are dashboard variables. Panels: request rate by version, ready pods against the HPA's desired count, CPU as a percentage of the request against the HPA target, latency p50/p95/p99, simulated seasons per second, traffic share by version, and failed requests. CPU comes from the engine's own `process_cpu_seconds_total`; pod and HPA panels need kube-state-metrics.
 
 ---
 
 ## 9. CI/CD & Automation
 
-- **`Makefile`** (`make help` lists every target; on Windows run it from Git Bash). Variables: `CLUSTER=blitz`, `NAMESPACE=blitz`, `RELEASE=blitz-engine`, `IMAGE=blitz-engine`, `LOADGEN_IMAGE=blitz-loadgen`, `TAG=dev`, `IMAGE_SIZE_LIMIT=15000000`, `KUBECONFORM_VERSION=v0.8.0`, `GOVULNCHECK_VERSION=v1.11.0`.
+- **`Makefile`** (`make help` lists every target; on Windows run it from Git Bash). Variables: `CLUSTER=blitz`, `NAMESPACE=blitz`, `RELEASE=blitz-engine`, `IMAGE=blitz-engine`, `LOADGEN_IMAGE=blitz-loadgen`, `TAG=dev`, `IMAGE_SIZE_LIMIT=15000000`, `KUBECONFORM_VERSION=v0.8.0`, `GOVULNCHECK_VERSION=v1.11.0`, `KPS_VERSION=96.13.1` (kube-prometheus-stack).
   - Go: `fmt`, `fmt-check`, `vet`, `lint`, `test` (`go test -race -cover ./...`), `test-docker` (same in a `golang` container, the default for `check` on Windows), `bench` (fails unless `BenchmarkSimulateSingleIteration` reports `0 allocs/op`), `vuln` (`govulncheck`; fails when the code reaches a known vulnerability in a dependency or in the Go standard library), `build`, `check` (all static checks and tests).
-  - Helm: `helm-lint`, `helm-test` (`hack/test-helm.sh`), `helm-validate` (kubeconform on the default, canary and ServiceMonitor profiles).
+  - Helm: `helm-lint`, `helm-test` (`hack/test-helm.sh`), `helm-validate` (kubeconform on the default, canary and monitoring profiles).
   - Images: `docker-build` (engine + loadgen), `docker-size` (the `< 15 MB` gate).
   - Kind: `kind-up`, `kind-down`, `kind-load`, `deploy` (HPA mode), `deploy-canary` (Canary 90/10 mode), `smoke`, `e2e` (build → cluster → load → deploy → smoke).
-  - Live checks: `load` (in-cluster `blitz-loadgen`, `LOAD_ARGS`), `verify-hpa` (acceptance 6: switches to HPA mode, waits for a 1-replica baseline, loads the Service until replicas exceed 1, stops the load and waits for 1 replica), `verify-canary` (acceptance 7: switches to Canary mode, waits for all 10 endpoints, runs `blitz-loadgen --keepalive=false` for 60s at 50 rps and requires a `v2-canary` share within `[6%, 14%]` with 0 errors).
+  - Monitoring: `monitoring-up`, `grafana` (port-forward to `localhost:3000`), `demo` (build → cluster → load → monitoring → deploy → `verify-monitoring`).
+  - Live checks: `load` (in-cluster `blitz-loadgen`, `LOAD_ARGS`), `verify-hpa` (acceptance 6: switches to HPA mode, waits for a 1-replica baseline, loads the Service until replicas exceed 1, stops the load and waits for 1 replica), `verify-canary` (acceptance 7: switches to Canary mode, waits for all 10 endpoints, runs `blitz-loadgen --keepalive=false` for 60s at 50 rps and requires a `v2-canary` share within `[6%, 14%]` with 0 errors), `verify-monitoring` (acceptance 9).
 - **Smoke test (`hack/smoke.sh`):** first waits until no release pod is terminating (pods removed by an upgrade keep serving through their readiness drain and answer `/readyz` with `503`), then runs from a short-lived in-cluster `curlimages/curl` pod, so requests traverse the Service and the NetworkPolicy; checks `/healthz` (`"status":"ok"`), `/readyz` (`"status":"ready"`), `POST /api/v1/simulate` (200, `X-App-Version` header, 32 teams) and `/metrics` (`blitz_http_requests_total`). Every request has a 10s limit.
 - **GitHub Actions (`.github/workflows/ci.yaml`)** on pull requests and pushes to `main`; read-only token, third-party actions pinned by commit SHA, superseded runs canceled:
   1. `lint`: `golangci-lint` (v2.15.0), `make fmt-check vet`.
@@ -330,7 +341,7 @@ The sequence lives in `serve(ctx, logger, srv, ln, ready, shutdownTimings)` in `
 - **Release (`.github/workflows/release.yaml`)** on a pushed `v*.*.*` tag (whose commit has already passed CI on `main`):
   1. `images`: for `blitz-engine` (default stage) and `blitz-loadgen` (`--target loadgen`), Buildx builds `linux/amd64` and `linux/arm64` (cross-compiled through `$BUILDPLATFORM`/`$TARGETARCH`, no QEMU) and pushes to `ghcr.io/<owner>/<image>` with tags `<major>.<minor>.<patch>`, `<major>.<minor>` and `latest` (a pre-release tag such as `v1.1.0-rc.1` gets only `1.1.0-rc.1`: never `latest` or `<major>.<minor>`), OCI labels from `docker/metadata-action`, and an SBOM attestation. Token permissions: `contents: read`, `packages: write`. Packages published this way inherit the repository's visibility, so a public repository gives anonymously pullable images.
   2. `release` (after 1): creates the GitHub Release for the tag with the matching `## [vX.Y.Z]` section of `CHANGELOG.md` as notes (without link reference definitions), marked as a pre-release when the tag has a `-` suffix, and fails if that section is missing. Token permission: `contents: write`.
-- The live HPA and canary checks are not part of CI: they take minutes and need a quiet host to measure CPU-driven scaling.
+- The live HPA, canary and monitoring checks are not part of CI: they take minutes and need a quiet host to measure CPU-driven scaling.
 
 ---
 
@@ -353,3 +364,4 @@ The sequence lives in `serve(ctx, logger, srv, ln, ready, shutdownTimings)` in `
 6. Under load from `blitz-loadgen`, HPA scales `blitz-engine-stable` out above 1 replica and scales back down after cooldown.
 7. Under Canary 90/10 deployment, `blitz-loadgen` reports ~90% `v1-stable` and ~10% `v2-canary` distribution via `X-App-Version`.
 8. GitHub Actions CI pipeline passes end-to-end including ephemeral Kind smoke test.
+9. On Kind, Prometheus scrapes every ready `blitz-engine` pod through the ServiceMonitor, kube-state-metrics reports the HPA, and Grafana serves the provisioned dashboard to an anonymous viewer.

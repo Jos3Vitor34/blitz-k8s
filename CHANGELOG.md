@@ -5,6 +5,17 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the
 section whose heading matches the pushed tag.
 
+## [Unreleased]
+
+### Added
+
+- Grafana dashboard in the Helm chart (`grafanaDashboard.enabled`), importable
+  into any Grafana: traffic, pods against the HPA, CPU, latency, canary split and
+  failed requests.
+- Prometheus and Grafana on the Kind cluster: `make demo` brings everything up in
+  one command, `make grafana` opens the dashboard and `make verify-monitoring`
+  checks it live.
+
 ## [v1.0.0] - 2026-12-29
 
 First release: every acceptance criterion in `SPEC.md` section 11 is met.
