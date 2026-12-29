@@ -62,7 +62,7 @@
 - **Go 1.27:** `net/http` (stdlib routing), `math/rand/v2`, `embed`, `log/slog`, `os/signal`, `prometheus/client_golang`, `golang.org/x/time/rate`, `golang.org/x/sync/errgroup`.
 - **Container Hardening:** Multi-stage `Dockerfile` (`CGO_ENABLED=0`) on `gcr.io/distroless/static-debian12:nonroot` (base images pinned by digest, `UID 65532`, `< 15 MB`, `readOnlyRootFilesystem: true`, `capabilities.drop: ["ALL"]`).
 - **Kubernetes & Helm v3:** Multi-node local `kind` cluster (1 control-plane + 2 workers) with `metrics-server`, `HPA v2` (`autoscaling/v2`), `PodDisruptionBudget`, default-deny `NetworkPolicy`, Canary 90/10 release mode, and `ServiceMonitor`.
-- **CI/CD:** `Makefile` automation + GitHub Actions running `golangci-lint`, `go test -race -cover ./...`, `helm lint`, and an ephemeral `kind` cluster smoke test; version tags publish multi-arch images to GHCR and a GitHub Release.
+- **CI/CD:** `Makefile` automation + GitHub Actions running `golangci-lint`, `go test -race -cover ./...`, `helm lint`, `govulncheck`, CodeQL, and an ephemeral `kind` cluster smoke test; version tags publish multi-arch images to GHCR and a GitHub Release.
 
 ---
 
@@ -107,7 +107,7 @@ X-Content-Type-Options: nosniff
   "app_version": "v1-stable",
   "simulations": 20000,
   "upset_factor": 0.15,
-  "duration_ms": 3.71,
+  "duration_ms": 6.89,
   "workers": 24,
   "results": [
     {
@@ -116,10 +116,10 @@ X-Content-Type-Options: nosniff
       "conference": "AFC",
       "division": "West",
       "elo": 1690,
-      "playoff_pct": 89.68,
-      "division_win_pct": 66.91,
-      "conference_win_pct": 24.11,
-      "super_bowl_win_pct": 13.83
+      "playoff_pct": 89.55,
+      "division_win_pct": 66.45,
+      "conference_win_pct": 23.95,
+      "super_bowl_win_pct": 13.78
     },
     {
       "team_id": "PHI",
@@ -127,14 +127,16 @@ X-Content-Type-Options: nosniff
       "conference": "NFC",
       "division": "East",
       "elo": 1685,
-      "playoff_pct": 86.39,
-      "division_win_pct": 64.89,
+      "playoff_pct": 86.37,
+      "division_win_pct": 65.35,
       "conference_win_pct": 23.31,
-      "super_bowl_win_pct": 12.79
+      "super_bowl_win_pct": 13.17
     }
   ]
 }
 ```
+
+The same `seed` returns the same `results` on any machine, whatever the number of `workers`; without a `seed`, every run is random.
 
 `GET /readyz` answers `{"status":"ready","version":"v1-stable"}` and `GET /metrics` exposes the `blitz_*` series. The load generator image is `ghcr.io/jos3vitor34/blitz-loadgen:1.0.0`.
 
@@ -157,7 +159,7 @@ docker run --rm --read-only -p 8080:8080 -e APP_VERSION=v2-canary blitz-engine:d
 
 `blitz-loadgen` prints a consolidated report: total requests, achieved RPS, success/error rates (`4xx`/`5xx`/transport), latency `min`/`p50`/`p95`/`p99`/`max`, and the traffic split by `X-App-Version`. It exits with `1` if no request succeeded, so it can gate CI smoke tests. kube-proxy balances per TCP connection, so measure a canary split with `--keepalive=false` (one connection per request) from inside the cluster.
 
-> Building requires Go 1.27 (the `go` directive in `go.mod`; dependencies need Go >= 1.26). Both Dockerfile base images are pinned by multi-arch digest: when changing `GO_VERSION`, also pass `--build-arg GOLANG_DIGEST=<sha256:...>` (from `docker buildx imagetools inspect golang:<version>-alpine`), or Docker keeps using the pinned digest. For `DISTROLESS_DIGEST`, inspect `gcr.io/distroless/static-debian12:nonroot` (see `SPEC.md` §7).
+> Building requires Go 1.27.5 (the `go` directive in `go.mod`; dependencies need Go >= 1.26). Both Dockerfile base images are pinned by multi-arch digest: when changing `GO_VERSION`, also pass `--build-arg GOLANG_DIGEST=<sha256:...>` (from `docker buildx imagetools inspect golang:<version>-alpine`), or Docker keeps using the pinned digest. For `DISTROLESS_DIGEST`, inspect `gcr.io/distroless/static-debian12:nonroot` (see `SPEC.md` §7).
 
 ### Helm Chart
 
@@ -185,19 +187,19 @@ make helm-lint helm-test helm-validate   # lint, render tests, kubeconform schem
 
 ## Performance & Test Coverage
 
-Measured with `go test -bench=. -benchmem ./internal/simulator/` (Go 1.27.4, Intel Core Ultra 9 275HX, 24 threads) and `go test -cover ./...`:
+Measured with `go test -bench=. -benchmem ./internal/simulator/` (Go 1.27.5, Intel Core Ultra 9 275HX, 24 threads) and `go test -cover ./...`:
 
 | Benchmark | Time | Memory |
 | :--- | :--- | :--- |
 | `BenchmarkSimulateSingleIteration` (one regular season + playoffs) | ~0.9–1.1 µs/op | 0 B/op, **0 allocs/op** |
-| `BenchmarkRun10000` (10,000 seasons across 24 workers) | ~0.9–1.2 ms/op | 32 KB/op, 80 allocs/op (per-run worker setup, none per iteration) |
+| `BenchmarkRun10000` (10,000 seasons across 24 workers) | ~1.0–1.2 ms/op | 32 KB/op, 82 allocs/op (per-run worker setup, none per iteration) |
 
 `make bench`, which also runs in CI, fails unless the single-iteration benchmark reports `0 allocs/op`.
 
 | Package | Coverage | What the tests cover |
 | :--- | :--- | :--- |
 | `internal/telemetry` | 100.0% | Isolated registry, metric names and labels |
-| `internal/simulator` | 90.4% | Probability invariants (all 32 teams, odds sum to 100%), seeded determinism, validation, cancellation, concurrent safety |
+| `internal/simulator` | 92.5% | Probability invariants (all 32 teams, odds sum to 100%), seeded results identical for any worker count, validation, cancellation, concurrent safety |
 | `internal/httpapi` | 86.3% | Request validation, JSON contract, `X-App-Version`, probes, metrics |
 | `cmd/loadgen` | 81.3% | Percentiles, `X-App-Version` split, error classification, cancellation, flags, keep-alive modes |
 | `cmd/server` | 54.2% | Graceful shutdown over a real listener: readiness flips at once, new connections still served during the drain delay, in-flight request completes, shutdown timeout returns an error (`main`/`run` only wire the process) |
@@ -212,6 +214,7 @@ Prerequisites: Docker, `kind` v0.33.0, `helm` v3.22.2, `kubectl`, GNU `make`, Go
 
 ```bash
 make check                       # gofmt, vet, golangci-lint, race tests, Helm lint + render tests
+make vuln                        # govulncheck: known vulnerabilities the code can reach
 make e2e                         # build images -> Kind cluster (1 control-plane + 2 workers, metrics-server)
                                  # -> load images -> helm deploy (HPA mode) -> in-cluster smoke test
 make verify-hpa                  # live: load drives scale-out above 1 replica, then back to 1
@@ -315,6 +318,8 @@ VERIFY-CANARY OK
 
 CI (`.github/workflows/ci.yaml`) runs lint, race tests + the zero-allocation benchmark gate, the Helm checks, then builds `blitz-engine:ci`, enforces the 15 MB budget, and smoke-tests a fresh Kind cluster. The live HPA and canary checks stay local: they take minutes and need a quiet host to measure CPU-driven scaling.
 
+`.github/workflows/security.yaml` runs `govulncheck` and CodeQL on every pull request, on `main` and weekly, and Dependabot proposes Go module and GitHub Actions updates.
+
 Pushing a `v*.*.*` tag runs `.github/workflows/release.yaml`: it builds both images for `linux/amd64` and `linux/arm64`, pushes them to GHCR (`<version>`, `<major>.<minor>` and `latest` tags, with an SBOM attestation), and creates the GitHub Release from the matching [`CHANGELOG.md`](./CHANGELOG.md) section.
 
 ---
@@ -325,6 +330,7 @@ Pushing a `v*.*.*` tag runs `.github/workflows/release.yaml`: it builds both ima
 - [`CLAUDE.md`](./CLAUDE.md) — Architecture and engineering rules for consistent implementation.
 - [`data/teams.json`](./data/teams.json) — Embedded 32-team NFL Elo dataset.
 - [`CHANGELOG.md`](./CHANGELOG.md) — Release notes.
+- [`SECURITY.md`](./SECURITY.md) — How to report a vulnerability, scope and security practices.
 
 ---
 

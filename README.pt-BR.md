@@ -62,7 +62,7 @@ O `blitz-k8s` é composto por dois binários em Go e uma topologia Kubernetes/He
 - **Go 1.27:** `net/http` (roteamento nativo), `math/rand/v2`, `embed`, `log/slog`, `os/signal`, `prometheus/client_golang`, `golang.org/x/time/rate`, `golang.org/x/sync/errgroup`.
 - **Hardening de Container:** `Dockerfile` multi-stage (`CGO_ENABLED=0`) sobre `gcr.io/distroless/static-debian12:nonroot` (imagens base fixadas por digest, `UID 65532`, `< 15 MB`, `readOnlyRootFilesystem: true`, `capabilities.drop: ["ALL"]`).
 - **Kubernetes & Helm v3:** Cluster local `kind` multi-node (1 control-plane + 2 workers) com `metrics-server`, `HPA v2` (`autoscaling/v2`), `PodDisruptionBudget`, `NetworkPolicy` default-deny, modo Canary 90/10 e `ServiceMonitor`.
-- **CI/CD:** `Makefile` completo + GitHub Actions executando `golangci-lint`, `go test -race -cover ./...`, `helm lint` e smoke test em cluster `kind` efêmero; tags de versão publicam imagens multi-arch no GHCR e uma GitHub Release.
+- **CI/CD:** `Makefile` completo + GitHub Actions executando `golangci-lint`, `go test -race -cover ./...`, `helm lint`, `govulncheck`, CodeQL e smoke test em cluster `kind` efêmero; tags de versão publicam imagens multi-arch no GHCR e uma GitHub Release.
 
 ---
 
@@ -107,7 +107,7 @@ X-Content-Type-Options: nosniff
   "app_version": "v1-stable",
   "simulations": 20000,
   "upset_factor": 0.15,
-  "duration_ms": 3.71,
+  "duration_ms": 6.89,
   "workers": 24,
   "results": [
     {
@@ -116,10 +116,10 @@ X-Content-Type-Options: nosniff
       "conference": "AFC",
       "division": "West",
       "elo": 1690,
-      "playoff_pct": 89.68,
-      "division_win_pct": 66.91,
-      "conference_win_pct": 24.11,
-      "super_bowl_win_pct": 13.83
+      "playoff_pct": 89.55,
+      "division_win_pct": 66.45,
+      "conference_win_pct": 23.95,
+      "super_bowl_win_pct": 13.78
     },
     {
       "team_id": "PHI",
@@ -127,14 +127,16 @@ X-Content-Type-Options: nosniff
       "conference": "NFC",
       "division": "East",
       "elo": 1685,
-      "playoff_pct": 86.39,
-      "division_win_pct": 64.89,
+      "playoff_pct": 86.37,
+      "division_win_pct": 65.35,
       "conference_win_pct": 23.31,
-      "super_bowl_win_pct": 12.79
+      "super_bowl_win_pct": 13.17
     }
   ]
 }
 ```
+
+A mesma `seed` retorna os mesmos `results` em qualquer máquina, seja qual for o número de `workers`; sem `seed`, cada execução é aleatória.
 
 `GET /readyz` responde `{"status":"ready","version":"v1-stable"}` e `GET /metrics` expõe as séries `blitz_*`. A imagem do gerador de carga é `ghcr.io/jos3vitor34/blitz-loadgen:1.0.0`.
 
@@ -157,7 +159,7 @@ docker run --rm --read-only -p 8080:8080 -e APP_VERSION=v2-canary blitz-engine:d
 
 O `blitz-loadgen` imprime um relatório consolidado: total de requisições, RPS efetivo, taxas de sucesso/erro (`4xx`/`5xx`/transporte), latências `min`/`p50`/`p95`/`p99`/`max` e a divisão de tráfego por `X-App-Version`. Ele termina com código `1` se nenhuma requisição tiver sucesso, podendo servir como gate em smoke tests de CI. O kube-proxy balanceia por conexão TCP, então meça o split do canary com `--keepalive=false` (uma conexão por requisição) de dentro do cluster.
 
-> O build requer Go 1.27 (diretiva `go` do `go.mod`; as dependências exigem Go >= 1.26). As duas imagens base do Dockerfile são fixadas por digest multi-arch: ao trocar `GO_VERSION`, passe também `--build-arg GOLANG_DIGEST=<sha256:...>` (via `docker buildx imagetools inspect golang:<versão>-alpine`), senão o Docker continua usando o digest fixado. Para `DISTROLESS_DIGEST`, inspecione `gcr.io/distroless/static-debian12:nonroot` (veja `SPEC.md` §7).
+> O build requer Go 1.27.5 (diretiva `go` do `go.mod`; as dependências exigem Go >= 1.26). As duas imagens base do Dockerfile são fixadas por digest multi-arch: ao trocar `GO_VERSION`, passe também `--build-arg GOLANG_DIGEST=<sha256:...>` (via `docker buildx imagetools inspect golang:<versão>-alpine`), senão o Docker continua usando o digest fixado. Para `DISTROLESS_DIGEST`, inspecione `gcr.io/distroless/static-debian12:nonroot` (veja `SPEC.md` §7).
 
 ### Helm Chart
 
@@ -185,19 +187,19 @@ make helm-lint helm-test helm-validate   # lint, testes de renderização, valid
 
 ## Desempenho e Cobertura de Testes
 
-Medido com `go test -bench=. -benchmem ./internal/simulator/` (Go 1.27.4, Intel Core Ultra 9 275HX, 24 threads) e `go test -cover ./...`:
+Medido com `go test -bench=. -benchmem ./internal/simulator/` (Go 1.27.5, Intel Core Ultra 9 275HX, 24 threads) e `go test -cover ./...`:
 
 | Benchmark | Tempo | Memória |
 | :--- | :--- | :--- |
 | `BenchmarkSimulateSingleIteration` (uma temporada regular + playoffs) | ~0,9–1,1 µs/op | 0 B/op, **0 allocs/op** |
-| `BenchmarkRun10000` (10.000 temporadas em 24 workers) | ~0,9–1,2 ms/op | 32 KB/op, 80 allocs/op (preparação dos workers a cada execução, nenhuma por iteração) |
+| `BenchmarkRun10000` (10.000 temporadas em 24 workers) | ~1,0–1,2 ms/op | 32 KB/op, 82 allocs/op (preparação dos workers a cada execução, nenhuma por iteração) |
 
 O `make bench`, que também roda no CI, falha se o benchmark de uma iteração não reportar `0 allocs/op`.
 
 | Pacote | Cobertura | O que os testes cobrem |
 | :--- | :--- | :--- |
 | `internal/telemetry` | 100,0% | Registry isolado, nomes e labels das métricas |
-| `internal/simulator` | 90,4% | Invariantes de probabilidade (32 times, chances somam 100%), determinismo com seed, validação, cancelamento, segurança concorrente |
+| `internal/simulator` | 92,5% | Invariantes de probabilidade (32 times, chances somam 100%), resultados com seed idênticos para qualquer número de workers, validação, cancelamento, segurança concorrente |
 | `internal/httpapi` | 86,3% | Validação das requisições, contrato JSON, `X-App-Version`, probes, métricas |
 | `cmd/loadgen` | 81,3% | Percentis, split por `X-App-Version`, classificação de erros, cancelamento, flags, modos de keep-alive |
 | `cmd/server` | 54,2% | Graceful shutdown sobre um listener real: readiness muda na hora, novas conexões continuam sendo atendidas durante a janela de drenagem, a requisição em voo termina, o timeout do shutdown retorna erro (`main`/`run` só ligam o processo) |
@@ -212,6 +214,7 @@ Pré-requisitos: Docker, `kind` v0.33.0, `helm` v3.22.2, `kubectl`, GNU `make` e
 
 ```bash
 make check                       # gofmt, vet, golangci-lint, testes com race, lint + testes do Helm
+make vuln                        # govulncheck: vulnerabilidades conhecidas que o código alcança
 make e2e                         # build das imagens -> cluster Kind (1 control-plane + 2 workers, metrics-server)
                                  # -> carga das imagens -> deploy Helm (modo HPA) -> smoke test dentro do cluster
 make verify-hpa                  # ao vivo: a carga faz o HPA passar de 1 réplica e depois voltar para 1
@@ -315,6 +318,8 @@ VERIFY-CANARY OK
 
 O CI (`.github/workflows/ci.yaml`) roda lint, testes com race + o gate de zero alocações no benchmark, as verificações do Helm, e então constrói `blitz-engine:ci`, aplica o limite de 15 MB e faz o smoke test em um cluster Kind novo. As verificações ao vivo de HPA e canary ficam locais: levam minutos e precisam de uma máquina ociosa para medir o escalonamento por CPU.
 
+O `.github/workflows/security.yaml` roda `govulncheck` e CodeQL em todo pull request, na `main` e semanalmente, e o Dependabot propõe atualizações dos módulos Go e das GitHub Actions.
+
 Enviar uma tag `v*.*.*` dispara o `.github/workflows/release.yaml`: ele constrói as duas imagens para `linux/amd64` e `linux/arm64`, publica no GHCR (tags `<versão>`, `<major>.<minor>` e `latest`, com atestado de SBOM) e cria a GitHub Release a partir da seção correspondente do [`CHANGELOG.md`](./CHANGELOG.md).
 
 ---
@@ -325,6 +330,7 @@ Enviar uma tag `v*.*.*` dispara o `.github/workflows/release.yaml`: ele constró
 - [`CLAUDE.md`](./CLAUDE.md) — Guia de arquitetura e regras de engenharia para implementação consistente.
 - [`data/teams.json`](./data/teams.json) — Dataset embutido com os 32 times da NFL e ratings Elo.
 - [`CHANGELOG.md`](./CHANGELOG.md) — Notas de versão.
+- [`SECURITY.md`](./SECURITY.md) — Como reportar uma vulnerabilidade, escopo e práticas de segurança.
 
 ---
 

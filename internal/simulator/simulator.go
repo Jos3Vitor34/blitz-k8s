@@ -36,6 +36,10 @@ const (
 	baseSeasonSigma  = 75.0
 	upsetSeasonSigma = 225.0
 	eloScaleBase     = 400.0
+
+	// chunkSize is the number of iterations that share one PRNG stream. It is
+	// also how often a worker checks for cancellation.
+	chunkSize = 256
 )
 
 // ErrInvalidRequest indicates that a simulation request contains out-of-range parameters.
@@ -50,7 +54,8 @@ type Team struct {
 	Elo        float64 `json:"elo"`
 }
 
-// Request configures a Monte Carlo simulation run.
+// Request configures a Monte Carlo simulation run. A zero Seed draws a random
+// one; any other Seed gives the same results whatever the number of Workers.
 type Request struct {
 	Simulations int
 	UpsetFactor float64
@@ -170,39 +175,32 @@ func (e *Engine) Run(ctx context.Context, req Request) (Report, error) {
 	if workers < 1 {
 		workers = 1
 	}
-	if workers > req.Simulations {
-		workers = req.Simulations
+	chunks := (req.Simulations + chunkSize - 1) / chunkSize
+	if workers > chunks {
+		workers = chunks
+	}
+
+	seed := req.Seed
+	if seed == 0 {
+		seed = rand.Uint64()
 	}
 
 	workerTallies := make([][TeamCount]teamTally, workers)
-	baseChunk := req.Simulations / workers
-	remainder := req.Simulations % workers
 
 	g, gctx := errgroup.WithContext(ctx)
 	for w := range workers {
-		iters := baseChunk
-		if w < remainder {
-			iters++
-		}
-
-		var s1, s2 uint64
-		if req.Seed != 0 {
-			s1 = req.Seed + uint64(w)*0x9e3779b97f4a7c15
-			s2 = req.Seed ^ (uint64(w+1) * 0xbf58476d1ce4e5b9)
-		} else {
-			s1 = rand.Uint64()
-			s2 = rand.Uint64()
-		}
-
-		workerIdx := w
 		g.Go(func() error {
-			rng := rand.New(rand.NewPCG(s1, s2))
-			tallies := &workerTallies[workerIdx]
-			for i := range iters {
-				if i&255 == 0 && gctx.Err() != nil {
-					return gctx.Err()
+			pcg := rand.NewPCG(0, 0) // reseeded at the start of every chunk
+			rng := rand.New(pcg)
+			tallies := &workerTallies[w]
+			for chunk := w; chunk < chunks; chunk += workers {
+				if err := gctx.Err(); err != nil {
+					return err
 				}
-				e.simulateOne(rng, req.UpsetFactor, tallies)
+				pcg.Seed(chunkSeed(seed, chunk))
+				for range min(chunkSize, req.Simulations-chunk*chunkSize) {
+					e.simulateOne(rng, req.UpsetFactor, tallies)
+				}
 			}
 			return nil
 		})
@@ -256,6 +254,14 @@ func (e *Engine) Run(ctx context.Context, req Request) (Report, error) {
 		Workers:     workers,
 		Results:     results,
 	}, nil
+}
+
+// chunkSeed derives the PCG state of one chunk from the run seed. It depends on
+// the chunk index and never on the worker, so a seeded run gives the same
+// results for any worker count. The odd multipliers spread consecutive indexes
+// over the whole state space, and no two chunks of a run share a state.
+func chunkSeed(seed uint64, chunk int) (uint64, uint64) {
+	return seed + uint64(chunk)*0x9e3779b97f4a7c15, seed ^ (uint64(chunk+1) * 0xbf58476d1ce4e5b9)
 }
 
 // simulateOne executes a single full NFL season + 14-team playoff bracket

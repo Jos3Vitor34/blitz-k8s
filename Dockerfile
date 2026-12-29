@@ -3,7 +3,7 @@
 # GO_VERSION must satisfy the `go` directive in go.mod: the official images set
 # GOTOOLCHAIN=local, so an older toolchain fails instead of auto-upgrading.
 # The pinned dependencies (prometheus/client_golang, golang.org/x/*) need Go >= 1.26.
-ARG GO_VERSION=1.27
+ARG GO_VERSION=1.27.5
 # Base images are pinned by multi-arch index digest: a rebuilt upstream tag must
 # not change the build (or the < 15 MB size gate) in an unrelated change. When
 # bumping GO_VERSION, update GOLANG_DIGEST with it:

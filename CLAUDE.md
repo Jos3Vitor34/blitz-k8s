@@ -39,6 +39,7 @@ This document defines the strict architectural, coding, testing, and operational
   - Pre-allocate fixed-size arrays/slices per worker (`[32]Team`, `[32]float64`, `[32]teamTally`).
   - Never allocate slices, maps, or strings inside the per-iteration Monte Carlo loop.
   - Each worker MUST instantiate its own `math/rand/v2.Rand` (`rand.NewPCG`) to eliminate lock contention.
+  - Reseed the worker's generator per 256-iteration chunk from the run seed and the chunk index, never from the worker index: seeded results must not depend on the worker count.
 - **Cooperative Cancellation:**
   - Check `ctx.Err()` every 256 iterations inside each worker loop and return immediately if canceled.
 - **Benchmarks Required:**
@@ -87,6 +88,7 @@ Run these checks locally before committing or marking a sprint complete. The `Ma
 
 ```bash
 make check           # fmt-check, vet, golangci-lint, race tests, helm-lint, helm-test
+make vuln            # govulncheck: no reachable vulnerability in dependencies or the Go stdlib
 make bench           # fails unless BenchmarkSimulateSingleIteration reports 0 allocs/op
 make helm-validate   # kubeconform on the default, canary and ServiceMonitor profiles
 make docker-build docker-size   # engine + loadgen images; engine must stay < 15 MB
@@ -97,7 +99,7 @@ For changes to the chart, scaling behavior or the load generator, also run the l
 
 **Tools on the Windows dev machine:** `make` (ezwinports), `kind` v0.33.0 and `helm` v3.22.2 are installed; run `make` from Git Bash (recipes use `sh`, and the Makefile exports `MSYS_NO_PATHCONV=1`). Install `helm` from the official release archive, not with `go install`: a `go install` build lacks the release ldflags, assumes Kubernetes v1.20, and rejects the chart's `kubeVersion: >=1.23.0-0`.
 
-**Race detector on Windows:** `-race` requires cgo and a C compiler, and the Windows dev machine has no `gcc`. `make check` therefore runs `test-docker` on Windows (`go test -race -cover ./...` inside `golang:$(GO_VERSION)`) and `test` everywhere else. Keep `GO_VERSION` in sync with the Dockerfile. Never skip the race check: run it in Docker or rely on CI (Linux).
+**Race detector on Windows:** `-race` requires cgo and a C compiler, and the Windows dev machine has no `gcc`. `make check` therefore runs `test-docker` on Windows (`go test -race -cover ./...` inside `golang:$(GO_VERSION)`) and `test` everywhere else. Keep `GO_VERSION` (Makefile and Dockerfile), `GOLANG_DIGEST` and the `go` directive in `go.mod` on the same patch release. Never skip the race check: run it in Docker or rely on CI (Linux).
 
 **Line endings:** `core.autocrlf=true` checks files out with CRLF. `.gitattributes` keeps `*.sh`, `*.go` and `Makefile` on LF (scripts run in Linux containers, `gofmt` treats CRLF as unformatted); `hack/test-helm.sh` strips CRLF from rendered templates.
 

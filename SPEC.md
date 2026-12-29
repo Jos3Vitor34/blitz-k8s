@@ -14,9 +14,11 @@
 ```text
 blitz-k8s/
 ├── .github/
+│   ├── dependabot.yml                  # Weekly Go module and GitHub Actions updates
 │   └── workflows/
 │       ├── ci.yaml                     # Lint, race tests, Helm checks, image size gate, Kind smoke test
-│       └── release.yaml                # On a v* tag: multi-arch images to GHCR + GitHub Release
+│       ├── release.yaml                # On a v* tag: multi-arch images to GHCR + GitHub Release
+│       └── security.yaml               # govulncheck and CodeQL (pull requests, main, weekly)
 ├── cmd/
 │   ├── server/                         # blitz-engine HTTP API entrypoint
 │   └── loadgen/                        # blitz-loadgen concurrent CLI entrypoint
@@ -48,6 +50,7 @@ blitz-k8s/
 ├── Makefile                            # Build, test, benchmark, Docker, Kind, Helm, and load test automation
 ├── README.md                           # International showcase documentation (English)
 ├── README.pt-BR.md                     # Brazilian Portuguese showcase documentation (PT-BR)
+├── SECURITY.md                         # Vulnerability reporting, scope and security practices
 ├── SPEC.md                             # This technical specification
 ├── go.mod
 └── go.sum
@@ -89,10 +92,11 @@ Each iteration simulates a full NFL season outcome:
 3. **Aggregation:** Tallies per-team counts for `playoff_appearances`, `division_wins`, `conference_wins`, and `super_bowl_wins`.
 
 ### 3.4 Concurrency & Hot-Path Performance Requirements
-- **Worker Pool:** Splits `N` simulations evenly across `W` workers (`W = runtime.GOMAXPROCS(0)` by default, overridable via `SIM_WORKERS`).
-- **PRNG:** Uses `math/rand/v2` with a dedicated `*rand.Rand` (`rand.NewPCG(s1, s2)`) **per worker** — never sharing a global locked PRNG.
+- **Worker Pool:** Splits `N` simulations into fixed chunks of 256 iterations (the last one may be shorter) and spreads the chunks evenly across `W` workers (`W = runtime.GOMAXPROCS(0)` by default, overridable via `SIM_WORKERS`). `W` never exceeds the number of chunks, so the reported `workers` counts only goroutines that had work.
+- **PRNG:** Uses `math/rand/v2` with a dedicated `*rand.Rand` (`rand.NewPCG(s1, s2)`) **per worker** — never sharing a global locked PRNG. The worker reseeds its generator at the start of every chunk from the run seed and the **chunk index**, never from the worker index.
+- **Reproducibility:** The same non-zero `seed`, `simulations` and `upset_factor` give identical `results` for any worker count, so a laptop and a CPU-limited pod agree.
 - **Zero Allocations in Hot Path:** Each worker pre-allocates fixed-size stack/local arrays (e.g., `[32]int`, `[32]float64`, `[4]int`, `[7]int`) and local tally arrays (`[32]teamTally`). Worker tallies are merged once after all workers finish. Benchmarks must confirm `0 allocs/op` per single simulation iteration.
-- **Cancellation:** Workers check `ctx.Err()` periodically (e.g., every 256 iterations) and abort immediately when the request context is canceled or times out.
+- **Cancellation:** Workers check `ctx.Err()` before every chunk (every 256 iterations) and abort immediately when the request context is canceled or times out.
 
 ---
 
@@ -130,7 +134,7 @@ Runs `N` Monte Carlo NFL season simulations and returns aggregated team probabil
   - `simulations`: integer, default `10000`, valid range `[1, 250000]`.
   - `upset_factor`: float64, default `0.15`, valid range `[0.0, 1.0]`.
   - `chaos_ms`: integer, default `0`, valid range `[0, 5000]`. If `> 0`, performs a context-aware sleep of `chaos_ms` milliseconds before/after simulation to test latency alerts, timeouts, and HPA behavior.
-  - `seed`: uint64, default `0` (non-deterministic entropy when `0`; deterministic reproducible output when `> 0`).
+  - `seed`: uint64, default `0` (non-deterministic entropy when `0`; reproducible `results` when `> 0`, whatever the worker count: see section 3.4).
   - Unknown JSON fields are rejected (`dec.DisallowUnknownFields()`).
 - **Success Response (`200 OK`):**
   ```json
@@ -246,7 +250,7 @@ The sequence lives in `serve(ctx, logger, srv, ln, ready, shutdownTimings)` in `
 
 ## 7. Containerization (`Dockerfile`)
 
-- **Builder stage:** `golang:${GO_VERSION}-alpine` (default `GO_VERSION=1.27`), `CGO_ENABLED=0 GOOS=linux`, compiled with `-trimpath -ldflags="-s -w"`.
+- **Builder stage:** `golang:${GO_VERSION}-alpine` (default `GO_VERSION=1.27.5`, the same patch release as the `go` directive in `go.mod`), `CGO_ENABLED=0 GOOS=linux`, compiled with `-trimpath -ldflags="-s -w"`.
   - `GO_VERSION` must satisfy the `go` directive in `go.mod`: official Go images set `GOTOOLCHAIN=local`, and the pinned dependencies (`prometheus/client_golang` v1.25, `golang.org/x/*`) require Go >= 1.26, so a `golang:1.23-alpine` builder cannot compile the module.
 - **Runtime stage:** `gcr.io/distroless/static-debian12:nonroot`.
 - **Pinned bases:** both base images are pinned by multi-arch index digest (`GOLANG_DIGEST`, `DISTROLESS_DIGEST` build args), so a rebuilt upstream tag cannot change the build or the size gate in an unrelated change. Bumping `GO_VERSION` requires updating `GOLANG_DIGEST` in the same change (passing `GO_VERSION` alone is ignored by the pinned digest): `docker buildx imagetools inspect golang:<version>-alpine` (and `docker buildx imagetools inspect gcr.io/distroless/static-debian12:nonroot` for `DISTROLESS_DIGEST`).
@@ -307,8 +311,8 @@ The sequence lives in `serve(ctx, logger, srv, ln, ready, shutdownTimings)` in `
 
 ## 9. CI/CD & Automation
 
-- **`Makefile`** (`make help` lists every target; on Windows run it from Git Bash). Variables: `CLUSTER=blitz`, `NAMESPACE=blitz`, `RELEASE=blitz-engine`, `IMAGE=blitz-engine`, `LOADGEN_IMAGE=blitz-loadgen`, `TAG=dev`, `IMAGE_SIZE_LIMIT=15000000`, `KUBECONFORM_VERSION=v0.8.0`.
-  - Go: `fmt`, `fmt-check`, `vet`, `lint`, `test` (`go test -race -cover ./...`), `test-docker` (same in a `golang` container, the default for `check` on Windows), `bench` (fails unless `BenchmarkSimulateSingleIteration` reports `0 allocs/op`), `build`, `check` (all static checks and tests).
+- **`Makefile`** (`make help` lists every target; on Windows run it from Git Bash). Variables: `CLUSTER=blitz`, `NAMESPACE=blitz`, `RELEASE=blitz-engine`, `IMAGE=blitz-engine`, `LOADGEN_IMAGE=blitz-loadgen`, `TAG=dev`, `IMAGE_SIZE_LIMIT=15000000`, `KUBECONFORM_VERSION=v0.8.0`, `GOVULNCHECK_VERSION=v1.11.0`.
+  - Go: `fmt`, `fmt-check`, `vet`, `lint`, `test` (`go test -race -cover ./...`), `test-docker` (same in a `golang` container, the default for `check` on Windows), `bench` (fails unless `BenchmarkSimulateSingleIteration` reports `0 allocs/op`), `vuln` (`govulncheck`; fails when the code reaches a known vulnerability in a dependency or in the Go standard library), `build`, `check` (all static checks and tests).
   - Helm: `helm-lint`, `helm-test` (`hack/test-helm.sh`), `helm-validate` (kubeconform on the default, canary and ServiceMonitor profiles).
   - Images: `docker-build` (engine + loadgen), `docker-size` (the `< 15 MB` gate).
   - Kind: `kind-up`, `kind-down`, `kind-load`, `deploy` (HPA mode), `deploy-canary` (Canary 90/10 mode), `smoke`, `e2e` (build → cluster → load → deploy → smoke).
@@ -319,6 +323,10 @@ The sequence lives in `serve(ctx, logger, srv, ln, ready, shutdownTimings)` in `
   2. `test`: `make test bench` (`go test -race -cover ./...` plus the zero-allocation gate).
   3. `helm`: `make helm-lint helm-test helm-validate` (Helm v3.22.2).
   4. `e2e` (after 1–3): build `blitz-engine:ci` and `blitz-loadgen:ci`, verify size `< 15 MB`, spin up an ephemeral Kind cluster, load the images, deploy the chart (`--wait`), and run the smoke test. Dumps cluster state on failure.
+- **Security (`.github/workflows/security.yaml`)** on pull requests, pushes to `main` and weekly, because new vulnerabilities are published for code that has not changed:
+  1. `govulncheck`: `make vuln`, with the Go version from `go.mod`.
+  2. `codeql`: CodeQL for the Go code (traced through `make build`) and for the workflows themselves. Token permissions: `contents: read`, `security-events: write`. Skipped while the repository is private, where code scanning needs a paid plan.
+- **Dependabot (`.github/dependabot.yml`):** weekly grouped updates for Go modules and GitHub Actions, with a 7-day cooldown on new releases. The Docker base images are bumped by hand (section 7).
 - **Release (`.github/workflows/release.yaml`)** on a pushed `v*.*.*` tag (whose commit has already passed CI on `main`):
   1. `images`: for `blitz-engine` (default stage) and `blitz-loadgen` (`--target loadgen`), Buildx builds `linux/amd64` and `linux/arm64` (cross-compiled through `$BUILDPLATFORM`/`$TARGETARCH`, no QEMU) and pushes to `ghcr.io/<owner>/<image>` with tags `<major>.<minor>.<patch>`, `<major>.<minor>` and `latest` (a pre-release tag such as `v1.1.0-rc.1` gets only `1.1.0-rc.1`: never `latest` or `<major>.<minor>`), OCI labels from `docker/metadata-action`, and an SBOM attestation. Token permissions: `contents: read`, `packages: write`. Packages published this way inherit the repository's visibility, so a public repository gives anonymously pullable images.
   2. `release` (after 1): creates the GitHub Release for the tag with the matching `## [vX.Y.Z]` section of `CHANGELOG.md` as notes (without link reference definitions), marked as a pre-release when the tag has a `-` suffix, and fails if that section is missing. Token permission: `contents: write`.
