@@ -14,8 +14,9 @@ CHART               := deploy/helm/blitz-engine
 IMAGE               ?= blitz-engine
 LOADGEN_IMAGE       ?= blitz-loadgen
 TAG                 ?= dev
-GO_VERSION          ?= 1.27
+GO_VERSION          ?= 1.27.5
 KUBECONFORM_VERSION ?= v0.8.0
+GOVULNCHECK_VERSION ?= v1.11.0
 # SPEC.md section 7: the engine image must stay under 15 MB.
 IMAGE_SIZE_LIMIT    ?= 15000000
 # Cluster targets always name the Kind context, never the current one.
@@ -66,6 +67,10 @@ vet: ## Run go vet
 .PHONY: lint
 lint: ## Run golangci-lint
 	golangci-lint run ./...
+
+.PHONY: vuln
+vuln: ## Fail when the code reaches a known Go vulnerability (needs network)
+	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
 
 .PHONY: test
 test: ## Run unit tests with the race detector and coverage (needs cgo)
