@@ -1,0 +1,72 @@
+# kube-prometheus-stack for the local Kind cluster (SPEC.md section 8.4),
+# installed by `make monitoring-up`. It keeps what the blitz-engine dashboard
+# needs (Operator, Prometheus, kube-state-metrics, Grafana) and drops the rest.
+defaultRules:
+  create: false
+alertmanager:
+  enabled: false
+nodeExporter:
+  enabled: false
+kubeApiServer:
+  enabled: false
+kubelet:
+  enabled: false
+kubeControllerManager:
+  enabled: false
+coreDns:
+  enabled: false
+kubeEtcd:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeProxy:
+  enabled: false
+
+prometheusOperator:
+  # The webhook only validates PrometheusRules, and there are none here.
+  admissionWebhooks:
+    enabled: false
+  tls:
+    enabled: false
+  kubeletService:
+    enabled: false
+
+prometheus:
+  prometheusSpec:
+    # Short interval: scale-out takes seconds, and the demo should show it.
+    scrapeInterval: 5s
+    retention: 6h
+    # Select every ServiceMonitor, not only those labeled with this release.
+    serviceMonitorSelectorNilUsesHelmValues: false
+
+kube-state-metrics:
+  collectors:
+    - deployments
+    - horizontalpodautoscalers
+    - pods
+
+grafana:
+  defaultDashboardsEnabled: false
+  # No password in the repository: visitors are read-only, the login form is
+  # off, and the ClusterIP Service is reachable only through `make grafana`.
+  # The chart generates a random admin password that nothing here uses.
+  grafana.ini:
+    auth:
+      disable_login_form: true
+    auth.anonymous:
+      enabled: true
+      org_role: Viewer
+    analytics:
+      reporting_enabled: false
+      check_for_updates: false
+      check_for_plugin_updates: false
+    dashboards:
+      default_home_dashboard_path: /tmp/dashboards/blitz-engine.json
+  sidecar:
+    datasources:
+      alertmanager:
+        enabled: false
+  serviceMonitor:
+    enabled: false
+  testFramework:
+    enabled: false
