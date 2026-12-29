@@ -4,5 +4,7 @@
 *.go text eol=lf
 # The dashboard is embedded in a ConfigMap as is: CRLF would end up in the cluster.
 deploy/helm/**/dashboards/*.json text eol=lf
+# Images are never text.
+*.gif binary
 # Makefile recipes rely on LF line continuations.
 Makefile text eol=lf

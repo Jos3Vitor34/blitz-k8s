@@ -21,6 +21,8 @@ GOVULNCHECK_VERSION ?= v1.11.0
 KPS_VERSION         ?= 96.13.1
 # SPEC.md section 7: the engine image must stay under 15 MB.
 IMAGE_SIZE_LIMIT    ?= 15000000
+# SPEC.md section 9: minimum total statement coverage, in percent.
+COVERAGE_MIN        ?= 80
 # Cluster targets always name the Kind context, never the current one.
 KUBE_CONTEXT        := kind-$(CLUSTER)
 # The image-id annotation changes whenever the local image is rebuilt under the
@@ -80,13 +82,13 @@ vuln: ## Fail when the code reaches a known Go vulnerability (needs network)
 	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
 
 .PHONY: test
-test: ## Run unit tests with the race detector and coverage (needs cgo)
-	go test -race -cover ./...
+test: ## Run unit tests with the race detector and the coverage gate (needs cgo)
+	COVERAGE_MIN=$(COVERAGE_MIN) sh hack/test.sh
 
 .PHONY: test-docker
 test-docker: ## Run the race tests inside a golang container (for hosts without gcc)
-	docker run --rm -v "$(CURDIR):/src:ro" -w /src -e GOFLAGS=-buildvcs=false \
-		golang:$(GO_VERSION) go test -race -cover ./...
+	docker run --rm -v "$(CURDIR):/src:ro" -w /src -e GOFLAGS=-buildvcs=false -e COVERAGE_MIN=$(COVERAGE_MIN) \
+		golang:$(GO_VERSION) sh hack/test.sh
 
 .PHONY: bench
 bench: ## Run simulator benchmarks and require 0 allocs/op per iteration
