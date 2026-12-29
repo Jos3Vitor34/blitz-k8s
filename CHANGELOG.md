@@ -15,6 +15,14 @@ section whose heading matches the pushed tag.
 - Prometheus and Grafana on the Kind cluster: `make demo` brings everything up in
   one command, `make grafana` opens the dashboard and `make verify-monitoring`
   checks it live.
+- Tests fail when total statement coverage drops below 80%.
+- `docs/development.md` and `docs/live-checks.md`, with the details that used to
+  be in the README.
+
+### Changed
+
+- README rewritten in both languages: a recording of the autoscaling, Mermaid
+  diagrams, technical decisions and trade-offs, and a roadmap.
 
 ## [v1.0.0] - 2026-12-29
 

@@ -4,6 +4,8 @@
 .claude
 bin/
 deploy/
+docs/
+hack/
 *.exe
 *.test
 *.out

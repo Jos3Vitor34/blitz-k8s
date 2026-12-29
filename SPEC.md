@@ -33,8 +33,13 @@ blitz-k8s/
 │       ├── cluster-config.yaml         # Local multi-node Kind cluster configuration
 │       ├── metrics-server/             # metrics-server kustomization (+ --kubelet-insecure-tls)
 │       └── monitoring/                 # kube-prometheus-stack values for the local cluster
+├── docs/
+│   ├── development.md                  # Running from source, tests, cluster, chart and releases
+│   ├── live-checks.md                  # Raw output of the live checks
+│   └── images/                         # Images used by the READMEs
 ├── hack/
 │   ├── lib.sh                          # Shared helpers for the cluster scripts
+│   ├── test.sh                         # Race tests and the coverage gate (section 9)
 │   ├── kind-up.sh                      # Creates the Kind cluster and installs metrics-server
 │   ├── smoke.sh                        # In-cluster HTTP smoke test (section 9)
 │   ├── load.sh                         # Runs blitz-loadgen inside the cluster
@@ -321,8 +326,8 @@ The sequence lives in `serve(ctx, logger, srv, ln, ready, shutdownTimings)` in `
 
 ## 9. CI/CD & Automation
 
-- **`Makefile`** (`make help` lists every target; on Windows run it from Git Bash). Variables: `CLUSTER=blitz`, `NAMESPACE=blitz`, `RELEASE=blitz-engine`, `IMAGE=blitz-engine`, `LOADGEN_IMAGE=blitz-loadgen`, `TAG=dev`, `IMAGE_SIZE_LIMIT=15000000`, `KUBECONFORM_VERSION=v0.8.0`, `GOVULNCHECK_VERSION=v1.11.0`, `KPS_VERSION=96.13.1` (kube-prometheus-stack).
-  - Go: `fmt`, `fmt-check`, `vet`, `lint`, `test` (`go test -race -cover ./...`), `test-docker` (same in a `golang` container, the default for `check` on Windows), `bench` (fails unless `BenchmarkSimulateSingleIteration` reports `0 allocs/op`), `vuln` (`govulncheck`; fails when the code reaches a known vulnerability in a dependency or in the Go standard library), `build`, `check` (all static checks and tests).
+- **`Makefile`** (`make help` lists every target; on Windows run it from Git Bash). Variables: `CLUSTER=blitz`, `NAMESPACE=blitz`, `RELEASE=blitz-engine`, `IMAGE=blitz-engine`, `LOADGEN_IMAGE=blitz-loadgen`, `TAG=dev`, `IMAGE_SIZE_LIMIT=15000000`, `KUBECONFORM_VERSION=v0.8.0`, `GOVULNCHECK_VERSION=v1.11.0`, `KPS_VERSION=96.13.1` (kube-prometheus-stack), `COVERAGE_MIN=80`.
+  - Go: `fmt`, `fmt-check`, `vet`, `lint`, `test` (`hack/test.sh`: race detector, and fails when total statement coverage is below `COVERAGE_MIN` percent), `test-docker` (same in a `golang` container, the default for `check` on Windows), `bench` (fails unless `BenchmarkSimulateSingleIteration` reports `0 allocs/op`), `vuln` (`govulncheck`; fails when the code reaches a known vulnerability in a dependency or in the Go standard library), `build`, `check` (all static checks and tests).
   - Helm: `helm-lint`, `helm-test` (`hack/test-helm.sh`), `helm-validate` (kubeconform on the default, canary and monitoring profiles).
   - Images: `docker-build` (engine + loadgen), `docker-size` (the `< 15 MB` gate).
   - Kind: `kind-up`, `kind-down`, `kind-load`, `deploy` (HPA mode), `deploy-canary` (Canary 90/10 mode), `smoke`, `e2e` (build → cluster → load → deploy → smoke).
@@ -331,7 +336,7 @@ The sequence lives in `serve(ctx, logger, srv, ln, ready, shutdownTimings)` in `
 - **Smoke test (`hack/smoke.sh`):** first waits until no release pod is terminating (pods removed by an upgrade keep serving through their readiness drain and answer `/readyz` with `503`), then runs from a short-lived in-cluster `curlimages/curl` pod, so requests traverse the Service and the NetworkPolicy; checks `/healthz` (`"status":"ok"`), `/readyz` (`"status":"ready"`), `POST /api/v1/simulate` (200, `X-App-Version` header, 32 teams) and `/metrics` (`blitz_http_requests_total`). Every request has a 10s limit.
 - **GitHub Actions (`.github/workflows/ci.yaml`)** on pull requests and pushes to `main`; read-only token, third-party actions pinned by commit SHA, superseded runs canceled:
   1. `lint`: `golangci-lint` (v2.15.0), `make fmt-check vet`.
-  2. `test`: `make test bench` (`go test -race -cover ./...` plus the zero-allocation gate).
+  2. `test`: `make test bench` (race tests with the coverage gate, plus the zero-allocation gate).
   3. `helm`: `make helm-lint helm-test helm-validate` (Helm v3.22.2).
   4. `e2e` (after 1–3): build `blitz-engine:ci` and `blitz-loadgen:ci`, verify size `< 15 MB`, spin up an ephemeral Kind cluster, load the images, deploy the chart (`--wait`), and run the smoke test. Dumps cluster state on failure.
 - **Security (`.github/workflows/security.yaml`)** on pull requests, pushes to `main` and weekly, because new vulnerabilities are published for code that has not changed:
@@ -351,12 +356,13 @@ The sequence lives in `serve(ctx, logger, srv, ln, ready, shutdownTimings)` in `
   - `README.md` (English — international default)
   - `README.pt-BR.md` (Brazilian Portuguese — tailored for Brazilian recruiters and engineers)
 - Both files include cross-language navigation links at the top and must be updated together whenever architecture, commands, or benchmark results change.
+- The READMEs stay short: a recording of the system scaling, the problem and solution, architecture, trade-offs, quick start, quality gates and roadmap. Details go to `docs/` (English only): `docs/development.md` and `docs/live-checks.md`.
 
 ---
 
 ## 11. Acceptance Criteria
 
-1. `go test -race -cover ./...` passes with zero race conditions and strong coverage across `internal/simulator`, `internal/httpapi`, and `internal/telemetry`.
+1. `make test` passes with zero race conditions and at least 80% total statement coverage.
 2. Benchmark of a single Monte Carlo iteration confirms `0 allocs/op` in the hot path.
 3. `SIGTERM` flips `/readyz` to `503` immediately, waits 3s, and drains in-flight requests within 15s without dropping active connections.
 4. Multi-stage Distroless image builds cleanly with `CGO_ENABLED=0`, runs as `UID 65532`, and measures `< 15 MB`.
