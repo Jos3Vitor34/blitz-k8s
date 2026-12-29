@@ -13,7 +13,8 @@ First release: every acceptance criterion in `SPEC.md` section 11 is met.
 
 - `blitz-engine`: concurrent Monte Carlo NFL season and playoff simulator with
   per-worker `math/rand/v2` PCG generators, `0 allocs/op` per iteration, and
-  cooperative `context.Context` cancellation.
+  cooperative `context.Context` cancellation. A seeded run gives the same results
+  for any worker count.
 - HTTP API on the stdlib `net/http` mux: `POST /api/v1/simulate`, `/healthz`,
   `/readyz`, `/metrics`, `X-App-Version` on every response, `upset_factor`
   variance and `chaos_ms` latency injection.
@@ -32,5 +33,7 @@ First release: every acceptance criterion in `SPEC.md` section 11 is met.
 - GitHub Actions: lint, race tests, zero-allocation benchmark gate, Helm checks,
   image size gate and a Kind smoke test on every pull request; on a version tag,
   multi-arch (`amd64`, `arm64`) images on GHCR and a GitHub Release.
+- Security: `govulncheck` and CodeQL on every pull request and weekly, Dependabot
+  updates, and a `SECURITY.md` policy.
 
 [v1.0.0]: https://github.com/Jos3Vitor34/blitz-k8s/releases/tag/v1.0.0
