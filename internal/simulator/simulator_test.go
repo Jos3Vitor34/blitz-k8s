@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"sync"
 	"testing"
 )
@@ -102,6 +103,64 @@ func TestRunDeterministicWithSeed(t *testing.T) {
 	for i := range TeamCount {
 		if r1.Results[i] != r2.Results[i] {
 			t.Fatalf("mismatch at index %d: %+v vs %+v", i, r1.Results[i], r2.Results[i])
+		}
+	}
+}
+
+// The same seed must give the same odds on a 24-thread laptop and in a pod
+// limited to half a CPU, so the worker count must not leak into the results.
+func TestRunSeededResultsIgnoreWorkerCount(t *testing.T) {
+	t.Parallel()
+
+	eng, err := NewDefaultEngine()
+	if err != nil {
+		t.Fatalf("NewDefaultEngine(): %v", err)
+	}
+
+	// 10000 is not a multiple of chunkSize, so the last chunk is a partial one.
+	req := Request{Simulations: 10000, UpsetFactor: 0.2, Seed: 42, Workers: 1}
+	want, err := eng.Run(context.Background(), req)
+	if err != nil {
+		t.Fatalf("Run() with 1 worker: %v", err)
+	}
+
+	for _, workers := range []int{2, 3, 7, 24} {
+		req.Workers = workers
+		got, err := eng.Run(context.Background(), req)
+		if err != nil {
+			t.Fatalf("Run() with %d workers: %v", workers, err)
+		}
+		if got.Workers != workers {
+			t.Errorf("Run() used %d workers, want %d", got.Workers, workers)
+		}
+		if !slices.Equal(got.Results, want.Results) {
+			t.Errorf("%d workers: results differ from the 1-worker run; first team: got %+v, want %+v",
+				workers, got.Results[0], want.Results[0])
+		}
+	}
+}
+
+func TestRunReportsOnlyWorkersWithWork(t *testing.T) {
+	t.Parallel()
+
+	eng, err := NewDefaultEngine()
+	if err != nil {
+		t.Fatalf("NewDefaultEngine(): %v", err)
+	}
+
+	cases := []struct{ simulations, workers, want int }{
+		{simulations: 1, workers: 8, want: 1},
+		{simulations: 256, workers: 8, want: 1},
+		{simulations: 257, workers: 8, want: 2},
+		{simulations: 10000, workers: 8, want: 8},
+	}
+	for _, tc := range cases {
+		report, err := eng.Run(context.Background(), Request{Simulations: tc.simulations, Workers: tc.workers, Seed: 1})
+		if err != nil {
+			t.Fatalf("Run(%+v): %v", tc, err)
+		}
+		if report.Workers != tc.want {
+			t.Errorf("simulations=%d workers=%d: report.Workers = %d, want %d", tc.simulations, tc.workers, report.Workers, tc.want)
 		}
 	}
 }
