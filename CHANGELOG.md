@@ -5,7 +5,7 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the
 section whose heading matches the pushed tag.
 
-## [v1.0.0] - 2026-12-19
+## [v1.0.0] - 2026-12-29
 
 First release: every acceptance criterion in `SPEC.md` section 11 is met.
 
