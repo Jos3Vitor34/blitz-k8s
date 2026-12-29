@@ -79,7 +79,7 @@
     {
       "id": 1,
       "type": "stat",
-      "title": "Requests",
+      "title": "Requests/s",
       "description": "Requests per second to POST /api/v1/simulate.",
       "datasource": {
         "type": "prometheus",
@@ -99,14 +99,14 @@
           },
           "editorMode": "code",
           "expr": "sum(rate(blitz_http_requests_total{namespace=\"$namespace\",service=\"$service\",route=\"/api/v1/simulate\"}[$__rate_interval]))",
-          "legendFormat": "Requests",
+          "legendFormat": "Requests/s",
           "range": true,
           "refId": "A"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "reqps",
+          "unit": "short",
           "noValue": "-",
           "mappings": [
             {
