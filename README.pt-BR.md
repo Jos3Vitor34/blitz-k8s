@@ -61,7 +61,7 @@ O `blitz-k8s` é composto por dois binários em Go e uma topologia Kubernetes/He
 
 - **Go 1.27:** `net/http` (roteamento nativo), `math/rand/v2`, `embed`, `log/slog`, `os/signal`, `prometheus/client_golang`, `golang.org/x/time/rate`, `golang.org/x/sync/errgroup`.
 - **Hardening de Container:** `Dockerfile` multi-stage (`CGO_ENABLED=0`) sobre `gcr.io/distroless/static-debian12:nonroot` (imagens base fixadas por digest, `UID 65532`, `< 15 MB`, `readOnlyRootFilesystem: true`, `capabilities.drop: ["ALL"]`).
-- **Kubernetes & Helm v3:** Cluster local `kind` multi-node (1 control-plane + 2 workers) com `metrics-server`, `HPA v2` (`autoscaling/v2`), `PodDisruptionBudget`, `NetworkPolicy` default-deny, modo Canary 90/10 e `ServiceMonitor`.
+- **Kubernetes & Helm v3:** Cluster local `kind` multi-node (1 control-plane + 2 workers) com `metrics-server`, `HPA v2` (`autoscaling/v2`), `PodDisruptionBudget`, `NetworkPolicy` default-deny, modo Canary 90/10, `ServiceMonitor` e um dashboard Grafana pronto para importar.
 - **CI/CD:** `Makefile` completo + GitHub Actions executando `golangci-lint`, `go test -race -cover ./...`, `helm lint`, `govulncheck`, CodeQL e smoke test em cluster `kind` efêmero; tags de versão publicam imagens multi-arch no GHCR e uma GitHub Release.
 
 ---
@@ -177,7 +177,7 @@ helm install blitz-engine deploy/helm/blitz-engine \
   --set image.repository=ghcr.io/jos3vitor34/blitz-engine --set image.tag=1.0.0
 ```
 
-Os dois perfis aplicam o security context non-root/somente leitura, requests de `100m/64Mi` e limits de `500m/128Mi`, um `PodDisruptionBudget` (`minAvailable: 1`) e uma `NetworkPolicy` default-deny (ingress apenas em TCP `8080`). `--set serviceMonitor.enabled=true` adiciona um `ServiceMonitor` do Prometheus Operator; `--set canary.imageTag=<tag>` publica outro build no canary.
+Os dois perfis aplicam o security context non-root/somente leitura, requests de `100m/64Mi` e limits de `500m/128Mi`, um `PodDisruptionBudget` (`minAvailable: 1`) e uma `NetworkPolicy` default-deny (ingress apenas em TCP `8080`). `--set serviceMonitor.enabled=true` adiciona um `ServiceMonitor` do Prometheus Operator; `--set grafanaDashboard.enabled=true` adiciona o dashboard Grafana como um `ConfigMap` para o sidecar do Grafana; `--set canary.imageTag=<tag>` publica outro build no canary.
 
 ```bash
 make helm-lint helm-test helm-validate   # lint, testes de renderização, validação de schema com kubeconform
@@ -217,6 +217,9 @@ make check                       # gofmt, vet, golangci-lint, testes com race, l
 make vuln                        # govulncheck: vulnerabilidades conhecidas que o código alcança
 make e2e                         # build das imagens -> cluster Kind (1 control-plane + 2 workers, metrics-server)
                                  # -> carga das imagens -> deploy Helm (modo HPA) -> smoke test dentro do cluster
+make demo                        # um comando: imagens -> cluster -> Prometheus + Grafana -> release
+make grafana                     # abre o dashboard em http://localhost:3000 (somente leitura, sem login)
+make verify-monitoring           # ao vivo: Prometheus coleta todos os pods, Grafana entrega o dashboard
 make verify-hpa                  # ao vivo: a carga faz o HPA passar de 1 réplica e depois voltar para 1
 make verify-canary               # ao vivo: modo Canary 90/10, mede o split por X-App-Version
 make load LOAD_ARGS="--rps 40 --duration 2m --simulations 20000"   # carga avulsa dentro do cluster
@@ -224,6 +227,12 @@ make kind-down                   # apaga o cluster
 ```
 
 Todo target de cluster usa explicitamente o contexto `kind-blitz`, nunca o contexto atual do kubectl. O smoke test e a carga rodam em pods dentro do cluster: passam pelo Service e pela NetworkPolicy como tráfego real, e o `kube-proxy` distribui as requisições entre todos os pods (um `port-forward` fixaria um único pod).
+
+### Prometheus e Grafana
+
+O `make demo` instala o [`kube-prometheus-stack`](https://github.com/prometheus-community/helm-charts/tree/main/charts/kube-prometheus-stack) (enxuto, para rodar num notebook) junto com a release. Com o `make grafana` aberto, rode `make verify-hpa` ou `make verify-canary` em outro terminal e veja os pods escalarem ou o tráfego se dividir.
+
+O dashboard mostra requisições por versão, pods prontos em comparação com o que o HPA pede, CPU em comparação com a meta do HPA, latência p50/p95/p99, temporadas simuladas por segundo, divisão do tráfego por versão e requisições com falha. Para usá-lo no seu próprio Grafana, importe o [`deploy/helm/blitz-engine/dashboards/blitz-engine.json`](./deploy/helm/blitz-engine/dashboards/blitz-engine.json) em **Dashboards → New → Import** e escolha a fonte de dados, o namespace e o serviço no topo. Os painéis de pods e do HPA precisam do `kube-state-metrics`.
 
 **Medido no Kind (kindest/node v1.37.0, 2026-12-19):**
 

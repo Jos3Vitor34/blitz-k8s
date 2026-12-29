@@ -90,12 +90,12 @@ Run these checks locally before committing or marking a sprint complete. The `Ma
 make check           # fmt-check, vet, golangci-lint, race tests, helm-lint, helm-test
 make vuln            # govulncheck: no reachable vulnerability in dependencies or the Go stdlib
 make bench           # fails unless BenchmarkSimulateSingleIteration reports 0 allocs/op
-make helm-validate   # kubeconform on the default, canary and ServiceMonitor profiles
+make helm-validate   # kubeconform on the default, canary and monitoring profiles
 make docker-build docker-size   # engine + loadgen images; engine must stay < 15 MB
 make e2e             # Kind cluster -> deploy -> in-cluster smoke test
 ```
 
-For changes to the chart, scaling behavior or the load generator, also run the live checks on Kind: `make verify-hpa` and `make verify-canary` (acceptance criteria 6 and 7).
+For changes to the chart, scaling behavior or the load generator, also run the live checks on Kind: `make verify-hpa` and `make verify-canary` (acceptance criteria 6 and 7). For changes to metrics, the ServiceMonitor or the Grafana dashboard, run `make demo` (or `make verify-monitoring` on a running cluster, acceptance criterion 9) and look at the dashboard under load.
 
 **Tools on the Windows dev machine:** `make` (ezwinports), `kind` v0.33.0 and `helm` v3.22.2 are installed; run `make` from Git Bash (recipes use `sh`, and the Makefile exports `MSYS_NO_PATHCONV=1`). Install `helm` from the official release archive, not with `go install`: a `go install` build lacks the release ldflags, assumes Kubernetes v1.20, and rejects the chart's `kubeVersion: >=1.23.0-0`.
 
