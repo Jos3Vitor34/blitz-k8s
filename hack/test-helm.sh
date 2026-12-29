@@ -265,6 +265,18 @@ test_service_monitor() {
 	assert_contains "$sel" "app.kubernetes.io/instance: blitz-engine" "servicemonitor selector"
 }
 
+test_grafana_dashboard() {
+	all=$(render)
+	assert_not_contains "$all" "grafana_dashboard: \"1\"" "dashboard off by default"
+	out=$(show dashboard.yaml --set grafanaDashboard.enabled=true)
+	for want in "kind: ConfigMap" "name: blitz-engine-dashboard" 'grafana_dashboard: "1"' "blitz-engine.json: |"; do
+		assert_contains "$out" "$want" "dashboard"
+	done
+	# Legends such as {{app_version}} belong to Grafana: Helm must not expand them.
+	assert_contains "$out" '"legendFormat": "{{app_version}}",' "dashboard legend"
+	assert_contains "$out" '"uid": "blitz-engine",' "dashboard uid"
+}
+
 # ---------------------------------------------------------------------------
 # Harness self-check: the assertions above must be able to fail.
 # ---------------------------------------------------------------------------
@@ -294,7 +306,7 @@ test_harness_self_check() {
 CHART_TESTS="test_lint test_stable_deployment test_service test_release_isolation
 test_hpa_mode_omits_stable_replicas test_hpa test_canary_profile test_canary_wins_over_autoscaling
 test_selectors_split_by_track test_static_replicas test_canary_image_tag
-test_pdb test_network_policy test_service_monitor"
+test_pdb test_network_policy test_service_monitor test_grafana_dashboard"
 TESTS="$CHART_TESTS test_harness_self_check"
 
 if [ "$#" -gt 0 ]; then

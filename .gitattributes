@@ -2,5 +2,7 @@
 *.sh text eol=lf
 # Go sources: gofmt requires LF, so `gofmt -l` and `make fmt-check` stay clean on Windows.
 *.go text eol=lf
+# The dashboard is embedded in a ConfigMap as is: CRLF would end up in the cluster.
+deploy/helm/**/dashboards/*.json text eol=lf
 # Makefile recipes rely on LF line continuations.
 Makefile text eol=lf
